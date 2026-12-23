@@ -1,0 +1,131 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, session, Notification, Tray, safeStorage } = require('electron');
+const fs = require('node:fs'), path = require('node:path');
+const core = require('./core'), VERSION = require('./package.json').version;
+
+if (process.env.FEKRA_DATA) app.setPath('userData', process.env.FEKRA_DATA); // للاختبارات بس
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.commandLine.appendSwitch('lang', 'en-GB'); app.commandLine.appendSwitch('disable-component-update'); // التاريخ يوم/شهر/سنة
+  let win, store, tray, quitting = false, user = null, lastBackup = { ok: null };
+  const dataDir = () => path.join(app.getPath('userData'), 'data');
+  const cfgFile = () => path.join(app.getPath('userData'), 'config.json');
+  const cfg = () => { try { return JSON.parse(fs.readFileSync(cfgFile(), 'utf8')); } catch { return {}; } };
+  const backupDir = () => cfg().backupDir || (process.env.FEKRA_DATA ? path.join(process.env.FEKRA_DATA, 'backup') : path.join(app.getPath('documents'), 'Fekra Studio Backup'));
+  const doBackup = () => {
+    try { const file = store.backup(backupDir()); lastBackup = { ok: true, at: core.stamp(new Date()), file }; } catch (e) { lastBackup = { ok: false, error: e.message }; }
+    return { ...lastBackup, dir: backupDir() };
+  };
+  const icon = path.join(__dirname, 'build', 'icon.png');
+  const show = () => { if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); tray?.destroy(); tray = null; };
+  const hoursAr = (n) => (n === 1 ? 'ساعة' : n === 2 ? 'ساعتين' : `${n} ساعات`);
+  const notes = new Set(); // من غيرها الإشعار ممكن يتمسح من الذاكرة قبل ما يتداس عليه
+  const tick = () => {
+    if (!store) return;
+    try {
+      for (const x of store.tick()) {
+        const n = new Notification({ title: x.auto ? `الوقت المفتوح لـ ${x.client} اتقفل` : `الوقت لسه مفتوح لـ ${x.client}`, body: x.auto ? 'عدّى 4 ساعات من غير قفل. افتح البرنامج وراجع المدة الفعلية.' : `عدّى ${hoursAr(x.hours)}. لو التصوير خلص، افتح البرنامج واقفل الوقت.`, icon, timeoutType: 'never' });
+        notes.add(n); n.on('click', () => { show(); notes.delete(n); }); n.on('close', () => notes.delete(n)); n.show(); if (win && !win.isFocused()) win.flashFrame(true);
+      }
+    } catch (e) { try { fs.appendFileSync(path.join(app.getPath('userData'), 'errors.log'), `${new Date().toISOString()} tick ${e.stack}\n`); } catch {} }
+  };
+  const onClose = (e) => {
+    if (quitting || !store) return; const t = store.call('timer.list').find((x) => x.status === 'open'); if (!t) return; e.preventDefault();
+    const r = dialog.showMessageBoxSync(win, { type: 'question', title: 'Fekra Studio', message: `في وقت مفتوح لـ ${t.client}`, detail: 'لو البرنامج فضل شغال في الخلفية هيفكرك كل ساعة. لو قفلته، الوقت هيفضل محسوب بس من غير تذكير.', buttons: ['خليه في الخلفية', 'اقفل البرنامج', 'رجوع'], defaultId: 0, cancelId: 2, noLink: true });
+    if (r === 1) { quitting = true; app.quit(); }
+    if (r === 0) { win.hide(); tray = new Tray(process.platform === 'win32' ? path.join(__dirname, 'build', 'icon.ico') : icon); tray.setToolTip(`Fekra Studio: وقت مفتوح لـ ${t.client}`); tray.on('click', show); tray.setContextMenu(Menu.buildFromTemplate([{ label: 'افتح البرنامج', click: show }, { label: 'اقفل البرنامج', click: () => { quitting = true; app.quit(); } }])); }
+  };
+  const up = require('./update')({ version: VERSION, AppError: core.AppError, log: (t) => { try { fs.appendFileSync(path.join(app.getPath('userData'), 'errors.log'), `${new Date().toISOString()} ${t}\n`); } catch {} } });
+  const native = {
+    updateCheck: () => up.check(),
+    updateInstall: async () => { await up.install(); if (doBackup().ok === false) throw new core.AppError('التحديث نزل، بس النسخة الاحتياطية ماكملتش. راجع مكان النسخ من الإعدادات وجرب تاني.'); quitting = true; app.relaunch(); app.quit(); },
+    info: () => ({ version: VERSION, update: up.found(), dataDir: dataDir(), backupDir: backupDir(), lastBackup }),
+    backup: () => doBackup(),
+    openBackupDir: () => { fs.mkdirSync(backupDir(), { recursive: true }); return shell.openPath(backupDir()); },
+    pickBackupDir: async () => {
+      const r = await dialog.showOpenDialog(win, { title: 'اختار مكان النسخ الاحتياطي', properties: ['openDirectory', 'createDirectory'] });
+      if (r.canceled) return null; fs.writeFileSync(cfgFile(), JSON.stringify({ ...cfg(), backupDir: r.filePaths[0] })); return doBackup();
+    },
+    restore: async () => {
+      const r = await dialog.showOpenDialog(win, { title: 'اختار ملف النسخة الاحتياطية', defaultPath: backupDir(), filters: [{ name: 'Fekra Studio', extensions: ['db'] }], properties: ['openFile'] });
+      if (r.canceled) return null; const src = r.filePaths[0];
+      if (!core.checkBackup(src)) throw new core.AppError('الملف ده مش نسخة احتياطية سليمة. بياناتك الحالية زي ما هي.');
+      const safe = path.join(app.getPath('userData'), 'before-restore', core.stamp(new Date()).replace(/[: ]/g, '-')); store.backup(safe); // نسخة من الحالي قبل أي استبدال
+      const tmp = store.file + '.new'; fs.copyFileSync(src, tmp); const users = store.auth.dump(); store.close();
+      try { for (const x of ['-wal', '-shm']) fs.rmSync(store.file + x, { force: true }); fs.renameSync(tmp, store.file);
+        const rec = path.join(path.dirname(src), 'receipts'); if (fs.existsSync(rec)) for (const f of fs.readdirSync(rec)) { const t = path.join(store.dir, 'receipts', f); if (!fs.existsSync(t)) fs.copyFileSync(path.join(rec, f), t); }
+      } finally { store = core.open({ dir: dataDir() }); store.auth.load(users); }
+      store.log('settings', `رجوع لنسخة احتياطية: ${path.basename(src)}`); return { safe };
+    },
+    openReceipt: async ({ name }) => { const e = await shell.openPath(store.call('receipt.path', { name })); if (e) throw new core.AppError('ماقدرتش أفتح ملف الوصل'); },
+    pdf: async ({ name }) => {
+      const file = process.env.FEKRA_DATA ? path.join(process.env.FEKRA_DATA, 'out.pdf') : (await dialog.showSaveDialog(win, { title: 'حفظ كشف الحساب', defaultPath: path.join(app.getPath('documents'), `${String(name).replace(/[\\/:*?"<>|]/g, '-')}.pdf`), filters: [{ name: 'PDF', extensions: ['pdf'] }] })).filePath;
+      if (!file) return null; win.setBackgroundColor('#FFFFFF'); // خلفية النافذة بتظهر في هوامش الصفحة
+      try { fs.writeFileSync(file, await win.webContents.printToPDF({ pageSize: 'A4', printBackground: true })); } finally { win.setBackgroundColor('#F3F5F9'); }
+      if (!process.env.FEKRA_DATA) shell.openPath(file); return { file };
+    },
+    csv: async ({ name, rows }) => {
+      const r = await dialog.showSaveDialog(win, { title: 'حفظ ملف Excel', defaultPath: path.join(app.getPath('documents'), `${String(name).replace(/[\\/:*?"<>|]/g, '-')}.csv`), filters: [{ name: 'CSV', extensions: ['csv'] }] });
+      if (!r.filePath) return null;
+      const cell = (v) => { let s = v == null ? '' : String(v); if (typeof v === 'string' && /^[=+\-@\t]/.test(s)) s = `'${s}`; return `"${s.replace(/"/g, '""')}"`; };
+      fs.writeFileSync(r.filePath, '\ufeff' + rows.map((x) => x.map(cell).join(',')).join('\r\n')); return { file: r.filePath };
+    },
+  };
+  // الدخول بيفضل محفوظ 7 أيام. الملف متشفر بحساب ويندوز نفسه، وبره النسخ الاحتياطي، ومفيهوش كلمة السر
+  const KEEP = 7 * 864e5, keepFile = () => path.join(app.getPath('userData'), 'session.bin');
+  const forget = () => { user = null; try { fs.rmSync(keepFile(), { force: true }); } catch {} };
+  const remember = (exp) => {
+    user = { ...user, exp };
+    try {
+      if (!safeStorage.isEncryptionAvailable()) return; const tmp = keepFile() + '.tmp', fd = fs.openSync(tmp, 'w');
+      try { fs.writeFileSync(fd, safeStorage.encryptString(JSON.stringify({ ...store.auth.mark(user.id), exp }))); fs.fsyncSync(fd); } finally { fs.closeSync(fd); } // يثبت على الهارد حتى لو الكهربا قطعت
+      fs.renameSync(tmp, keepFile());
+    } catch (e) { try { fs.appendFileSync(path.join(app.getPath('userData'), 'errors.log'), `${new Date().toISOString()} session ${e.stack}\n`); } catch {} }
+  };
+  const live = (exp) => exp > Date.now() && exp <= Date.now() + KEEP;
+  const resume = () => {
+    if (!fs.existsSync(keepFile())) return;
+    try { const x = JSON.parse(safeStorage.decryptString(fs.readFileSync(keepFile()))), u = store.auth.mark(x.id); if (u && u.mark === x.mark && live(x.exp)) { user = { id: u.id, name: u.name, exp: x.exp }; return; } } catch {}
+    forget();
+  };
+  const auth = {
+    state: () => { const from = up.confirm(); if (from) store.log('settings', `البرنامج اتحدّث من نسخة ${from} لنسخة ${VERSION}`); if (user && !live(user.exp)) { store.log('login', `عدّى 7 أيام على دخول ${user.name}، ولازم يدخل تاني`); forget(); } const s = store.call('settings.get'); return { user: user?.name || null, studio_name: s.studio_name, logo: s.logo }; },
+    login: (a) => { user = store.auth.login(a); remember(Date.now() + KEEP); return { user: user.name }; },
+    logout: () => { if (user) store.log('login', `${user.name} سجّل خروج`); forget(); },
+    change: (a) => { if (!user) throw new core.AppError('سجّل دخول الأول', 'AUTH'); store.auth.change(user.id, a); remember(user.exp); },
+  };
+  ipcMain.handle('call', async (e, method, args) => {
+    if (e.senderFrame !== win?.webContents.mainFrame) return { error: 'غير مسموح' };
+    try {
+      const m = String(method);
+      if (m.startsWith('auth.')) { const f = m.slice(5); if (!Object.hasOwn(auth, f)) throw new core.AppError('أمر غير معروف'); return { data: auth[f](args || {}) }; }
+      if (!user) throw new core.AppError('سجّل دخول الأول', 'AUTH'); // مفيش أي بيانات بتطلع قبل الدخول
+      if (m.startsWith('native.')) { const f = m.slice(7); if (!Object.hasOwn(native, f)) throw new core.AppError('أمر غير معروف'); return { data: await native[f](args || {}) }; }
+      return { data: store.call(m, args) };
+    } catch (x) {
+      if (x instanceof core.AppError) return { error: x.message, code: x.code, info: x.data };
+      try { fs.appendFileSync(path.join(app.getPath('userData'), 'errors.log'), `${new Date().toISOString()} ${method} ${x.stack}\n`); } catch {}
+      return { error: 'حصل خطأ والعملية ماتسجلتش. جرب تاني، ولو اتكرر ابعت ملف errors.log.', code: 'INTERNAL' };
+    }
+  });
+  app.on('second-instance', show); app.on('before-quit', () => { quitting = true; });
+  app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
+    session.defaultSession.setSpellCheckerEnabled(false); // البرنامج محلي ومابيكلمش النت
+    session.defaultSession.setPermissionRequestHandler((_w, p, cb) => cb(p === 'clipboard-sanitized-write'));
+    try { store = core.open({ dir: dataDir() }); } catch (e) { dialog.showErrorBox('Fekra Studio', `ماقدرتش أفتح قاعدة البيانات.\n${store ? '' : dataDir()}\n${e.message}`); return app.exit(1); }
+    if (process.env.FEKRA_DATA && process.platform === 'linux') safeStorage.setUsePlainTextEncryption(true); // للاختبارات بس
+    resume(); doBackup(); setInterval(doBackup, 4 * 3600e3);
+    if (process.platform === 'win32') { // ويندوز بيربط الإشعارات بالـ shortcut اللي في قايمة ابدأ
+      const id = 'FekraStudio.App', link = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Fekra Studio.lnk'); app.setAppUserModelId(id);
+      try { if (app.isPackaged && fs.existsSync(link) && shell.readShortcutLink(link).appUserModelId !== id) shell.writeShortcutLink(link, 'update', { target: process.execPath, appUserModelId: id }); } catch {}
+    }
+    win = new BrowserWindow({ width: 1360, height: 860, minWidth: 1040, minHeight: 640, show: false, backgroundColor: '#F3F5F9', title: 'Fekra Studio', icon: path.join(__dirname, 'build', 'icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); win.webContents.on('will-navigate', (e) => e.preventDefault());
+    win.on('close', onClose); win.on('query-session-end', () => { quitting = true; }); win.on('session-end', () => { quitting = true; }); tick(); setInterval(tick, process.env.FEKRA_DATA ? 1000 : 20000);
+    win.once('ready-to-show', () => { if (!process.env.FEKRA_DATA) win.maximize(); win.show(); });
+    win.loadFile(path.join(__dirname, 'ui', 'index.html'));
+  });
+  app.on('window-all-closed', () => app.quit());
+  app.on('will-quit', () => { if (store) { doBackup(); store.close(); store = null; } });
+}

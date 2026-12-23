@@ -1,0 +1,6 @@
+core/admin.json
+node_modules/
+dist/
+*.exe
+*.zip
+*.db

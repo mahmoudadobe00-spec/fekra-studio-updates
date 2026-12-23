@@ -1,0 +1,18 @@
+{
+  "name": "fekra-studio",
+  "version": "1.5.0",
+  "description": "إدارة استوديو التصوير: عملاء ومشاريع وحجوزات وباقات وماليات",
+  "main": "boot.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --no-warnings --test test/*.test.js"
+  },
+  "author": "Fekra Studio",
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.2",
+    "playwright-core": "^1.66.1"
+  },
+  "productName": "Fekra Studio",
+  "private": true
+}
