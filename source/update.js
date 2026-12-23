@@ -16,8 +16,10 @@ module.exports = ({ version, AppError, log }) => {
     found = ok && boot.newer(j.version, version) ? { version: j.version, sha256: j.sha256, size: j.size, notes: (Array.isArray(j.notes) ? j.notes : []).slice(0, 12).map((x) => String(x).slice(0, 200)), full: String(j.electron) !== process.versions.electron.split('.')[0] } : null;
     return found;
   };
+  const same = () => { const s = boot && boot.read(); return found && s && s.version === found.version && s.sha256 === found.sha256 ? s : null; };
+  const ready = () => { const s = same(); return Boolean(s && !s.tries && fs.existsSync(path.join(boot.dir, `fekra-studio-${s.version}.asar`))); };
   const install = async () => {
-    const u = found; if (!u) throw new AppError('مفيش تحديث جديد'); if (u.full) throw new AppError('التحديث ده محتاج تنزّل ملف التثبيت الكامل.');
+    const u = found; if (!u) throw new AppError('مفيش تحديث جديد'); if (ready()) return; if (u.full) throw new AppError('التحديث ده محتاج تنزّل ملف التثبيت الكامل.');
     const name = `fekra-studio-${u.version}.asar`; let buf;
     try { buf = await get(name, 180000); } catch (e) { log(`update get ${e.message}`); throw new AppError('التحديث مانزلش. اتأكد إن النت شغال وجرب تاني. البرنامج شغال زي ما هو.', 'UPDATE'); }
     if (buf.length !== u.size || crypto.createHash('sha256').update(buf).digest('hex') !== u.sha256) throw new AppError('ملف التحديث نزل ناقص. جرب تاني كمان شوية. البرنامج شغال زي ما هو.', 'UPDATE');
@@ -31,5 +33,8 @@ module.exports = ({ version, AppError, log }) => {
     for (const x of fs.readdirSync(boot.dir)) if (/^fekra-studio-.*\.asar(\.tmp)?$/.test(x) && x !== `fekra-studio-${version}.asar`) try { fs.rmSync(path.join(boot.dir, x)); } catch {}
     return from || null;
   };
-  return { check, confirm, found: () => found, install: () => (busy ||= install().finally(() => { busy = null; })) };
+  // تلقائي: بينزل في الخلفية ويشتغل مع أول فتحة جاية. نسخة جرّبناها وماشتغلتش مابتنزلش تاني لوحدها
+  const auto = async (backup) => { await check(); if (!found || found.full || ready() || same()?.tries) return; if (backup()) await run(); };
+  const run = () => (busy ||= install().finally(() => { busy = null; }));
+  return { check, confirm, auto, found: () => found && { ...found, ready: ready() }, install: run };
 };

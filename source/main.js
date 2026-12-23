@@ -37,7 +37,8 @@ else {
   };
   const up = require('./update')({ version: VERSION, AppError: core.AppError, log: (t) => { try { fs.appendFileSync(path.join(app.getPath('userData'), 'errors.log'), `${new Date().toISOString()} ${t}\n`); } catch {} } });
   const native = {
-    updateCheck: () => up.check(),
+    updateCheck: async () => { await up.check(); return up.found(); },
+    updateAuto: async () => { await up.auto(() => doBackup().ok !== false); return up.found(); },
     updateInstall: async () => { await up.install(); if (doBackup().ok === false) throw new core.AppError('التحديث نزل، بس النسخة الاحتياطية ماكملتش. راجع مكان النسخ من الإعدادات وجرب تاني.'); quitting = true; app.relaunch(); app.quit(); },
     info: () => ({ version: VERSION, update: up.found(), dataDir: dataDir(), backupDir: backupDir(), lastBackup }),
     backup: () => doBackup(),
