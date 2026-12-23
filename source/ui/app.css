@@ -138,3 +138,4 @@ td .acts{flex-wrap:nowrap;align-items:center;justify-content:flex-end}
 #login .keep{text-align:center;margin:0}
 #side .upd{background:var(--ok-bg);color:var(--ok);border-color:transparent;font-weight:600;justify-content:center;margin-bottom:8px}#side .upd svg{color:inherit}
 @media(max-width:1180px){#side .upd{flex-direction:column;gap:2px;font-size:11.5px;padding:6px 2px;white-space:normal;height:auto;line-height:1.3}}
+[data-clk]{font-variant-numeric:tabular-nums;unicode-bidi:isolate;direction:ltr}
