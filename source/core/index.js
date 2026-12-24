@@ -123,6 +123,20 @@ function prices2026(db) {
   }
 }
 
+// باقات الريلز لكل مستوى منتاج = سعر باقة التصوير (وفيها الخصم) + فرق المنتاج كامل لكل ريل. الخصم على التصوير بس عشان شغل المنتاج مابيقلّش
+function reelPacks(db) {
+  db.exec('ALTER TABLE services ADD COLUMN pack_of INTEGER; ALTER TABLE services ADD COLUMN pack_n INTEGER');
+  const by = (name) => db.prepare('SELECT * FROM services WHERE name=? AND deleted=0').get(name), base = by('تصوير ريل من غير منتاج'); if (!base) return 0; let made = 0;
+  for (const n of [10, 30]) {
+    const p = by(`باقة تصوير ${n} ريلز`); if (!p) continue;
+    db.prepare('UPDATE services SET pack_of=?, pack_n=?, name=? WHERE id=?').run(base.id, n, `باقة ${n} ريلز - من غير منتاج`, p.id); db.prepare("UPDATE services SET details='جلسات مقسمة، والمنتاج لوحده' WHERE id=? AND details IN ('400 للفيديو، جلسات مقسمة، من غير منتاج','333 للفيديو، من غير منتاج')").run(p.id);
+    if (p.price == null || base.price == null) continue;
+    for (const lv of ['بسيط', 'متوسط', 'احترافي']) { const r = by(`ريلز داخلي - منتاج ${lv}`); if (!r || r.price == null || r.price < base.price) continue;
+      db.prepare("INSERT INTO services(category,name,unit,price,delivers,details,active,sort,pack_of,pack_n) VALUES('reels',?,'piece',?,1,?,?,?,?,?)").run(`باقة ${n} ريلز - منتاج ${lv}`, Math.round((p.price + n * (r.price - base.price)) / 5000) * 5000, `جلسات مقسمة، وكل ريل بنفس منتاج الريل ال${lv}`, r.active && p.active, p.sort, r.id, n); made++; }
+  }
+  return made;
+}
+
 function open({ dir, now = () => new Date() }) {
   fs.mkdirSync(path.join(dir, 'receipts'), { recursive: true });
   const file = path.join(dir, 'fekra-studio.db');
@@ -148,6 +162,8 @@ function open({ dir, now = () => new Date() }) {
     for (const { id } of db.prepare("SELECT id FROM services WHERE category='channel'").all()) { cleaned++; try { db.prepare('DELETE FROM services WHERE id=?').run(id); } catch { db.prepare('UPDATE services SET deleted=1, active=0 WHERE id=?').run(id); } }
     db.exec('PRAGMA user_version=6; COMMIT');
   }
+  let packs = 0;
+  if (db.prepare('PRAGMA user_version').get().user_version < 7) { db.exec('BEGIN'); packs = reelPacks(db); db.exec("UPDATE services SET details='إيجار الاستوديو للساعة، وتكلفة كل فيديو بتتضاف عليه' WHERE category='raw' AND details='أي عدد فيديوهات، وكل فيديو بنسبة من قيمة الحجز'; PRAGMA user_version=7; COMMIT"); }
   const cache = new Map();
   const q = (sql) => { if (!cache.has(sql)) cache.set(sql, db.prepare(sql)); return cache.get(sql); };
   const get = (sql, ...a) => q(sql).get(...a);
@@ -170,6 +186,7 @@ function open({ dir, now = () => new Date() }) {
     ins('log', { at, day: dayName(at), type, client_id, project_id, text });
   };
   if (priced) tx(() => log('settings', 'اتسجلت قائمة أسعار 2026'));
+  if (packs) tx(() => log('settings', 'باقات الريلز اتظبطت على أسعار الريل البسيط والمتوسط والاحترافي'));
   if (cleaned) tx(() => log('settings', 'خدمات إدارة القنوات اتشالت من قائمة الأسعار'));
   const need = (table, id, label) => get(`SELECT * FROM ${table} WHERE id=?`, int(id, label, { min: 1 })) || fail(`${label} مش موجود`, 'NOT_FOUND');
   const pname = (id) => { const r = get('SELECT p.name p, c.name c FROM projects p JOIN clients c ON c.id=p.client_id WHERE p.id=?', id); return `${r.c} / ${r.p}`; };
