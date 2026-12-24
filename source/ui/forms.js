@@ -1,4 +1,5 @@
 import { ico, ava, chips, step, MIC, $, $$, h, raw, set, call, toast, today, egp, hrs, t12, dstr, money, whole, parse, METHOD, CAT, UNIT, PST, opts, ask, form, val, F, I, add, hm, mins, DAYS, D } from './lib.js';
+import { svcPick, bindPick, picker, card } from './pick.js';
 export const st = { settings: null, catalog: null, timers: [], refresh: () => {}, go: () => {} };
 const done = (m) => { toast(m); st.refresh(); };
 const price = (p) => (p == null ? '' : p / 100);
@@ -23,25 +24,26 @@ export function projectForm(p, after) {
 
 // ---------- الحجز ----------
 const plus = (t, m) => { const [a, b] = t.split(':').map(Number); const x = (a * 60 + b + m) % 1440; return `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`; };
+const bookable = (cat, sel) => cat.services.filter((s) => ['hour', 'halfday'].includes(s.unit) || s.category === 'reels').filter((s) => s.active || s.id === sel);
 export async function bookingForm(b = {}) {
   const clients = await call('client.list'); const cat = st.catalog;
   const S = { client: b.client_id || null, projects: [], subs: [] }; const label = (c) => `${c.name}${c.phone ? ` - ${c.phone}` : ''}`;
-  const services = cat.services.filter((s) => ['hour', 'halfday'].includes(s.unit) || s.category === 'reels').filter((s) => s.active || s.id === b.service_id);
+  const services = bookable(cat, b.service_id);
   const cur = clients.find((c) => c.id === S.client); const start = b.start_at ? b.start_at.slice(11, 16) : b.from || '16:00', end = b.end_at ? b.end_at.slice(11, 16) : b.to || plus(start, 120); const tm = b.timer; let picked = !tm?.auto;
   form({ title: tm ? 'راجع الوقت وسجّله' : b.id ? 'تعديل الحجز' : 'حجز جديد', save: tm ? 'تسجيل الوقت' : b.id ? 'حفظ التعديل' : 'تأكيد الحجز', extra: tm ? h`<button class="btn red" type="button" data-timerdrop>ماتسجلوش</button>` : '',
     body: h`${tm ? h`<div class="f tmq"><p><b>${tm.auto ? 'الوقت اتقفل لوحده بعد 4 ساعات.' : `الوقت الفعلي ${hrs(tm.minutes)}`}</b><br><span class="mute">بدأ ${dstr(tm.start_at)} ${t12(tm.start_at)}${tm.auto ? '' : `، وخلص ${t12(tm.end_at)}`}. ${tm.auto ? 'قضى قد إيه فعلا؟' : 'اختار المدة اللي تتسجل:'}</span></p><div class="row">${tm.opts.map((x) => h`<button class="btn" type="button" data-dur="${x}" aria-pressed="${String(!tm.auto && x === tm.pick)}">${hrs(x)}</button>`)}</div></div>` : ''}${b.id ? h`<p class="f mute">${b.client} / ${b.project}</p>` : h`${F('العميل', h`<div class="row"><input name="client" list="cl" value="${cur ? label(cur) : ''}" placeholder="اكتب اسم أو رقم العميل" autocomplete="off"><button class="btn ico" type="button" data-newc aria-label="عميل جديد" title="عميل جديد"></button></div><datalist id="cl">${clients.map((c) => h`<option value="${label(c)}">`)}</datalist>`, 'h')}
       ${F('المشروع', h`<div class="row"><select name="project_id"><option value="">اختار العميل الأول</option></select><button class="btn ico" type="button" data-newp disabled aria-label="مشروع جديد" title="مشروع جديد"></button></div>`, 'h')}`}
-      ${chips('الخدمة', 'service_id', services.map((s) => [s.id, s.name]), b.service_id)}
+      ${svcPick('الخدمة', 'service_id', services, b.service_id ? String(b.service_id) : undefined, cat)}
       <label class="f" data-w="sub"><span>طريقة الحساب</span><select name="sub_id"></select></label>
       ${F(h`<b data-dn style="font-weight:400">اليوم</b>`, I('date', b.start_at ? b.start_at.slice(0, 10) : b.date || today(), 'type="date"'), 't')}${F('من الساعة', h`<select name="from"></select>`, 't')}${F('لحد الساعة', h`<select name="to"></select>`, 't')}
       <div class="f"><div class="row" style="flex-wrap:wrap"><button class="btn sm" type="button" data-day="0">النهاردة</button><button class="btn sm" type="button" data-day="1">بكرة</button><span style="flex:1"></span>${[1, 2, 3, 4].map((x) => h`<button class="btn sm" type="button" data-dur="${x * 60}">${hrs(x * 60)}</button>`)}</div></div>
-      <label class="f h" data-w="profile"><span>جودة التصوير</span><select name="profile_id">${opts(cat.profiles.filter((p) => p.active || p.id === b.profile_id).map((p) => [p.id, `${p.name} (${p.pct}%)`]), b.profile_id)}</select></label>
+      <label class="f h" data-w="profile"><span>جودة الفيديو، والنسبة زيادة لكل فيديو</span><select name="profile_id">${opts(cat.profiles.filter((p) => p.active || p.id === b.profile_id).map((p) => [p.id, `${p.name} (+${p.pct}%)`]), b.profile_id)}</select></label>
       <div class="f h" data-w="qty"><span data-ql>العدد</span>${step('name="qty" aria-label="العدد"', b.qty ?? '')}</div><label class="f h" data-w="price"><span data-pl>السعر</span>${I('unit_price', b.id && !b.sub_id ? price(b.unit_price) : '', 'inputmode="decimal"')}</label>
       ${cat.addons.filter((a) => a.active || (b.addons || []).some((x) => x.addon_id === a.id)).map((a) => { const x = (b.addons || []).find((y) => y.addon_id === a.id); return a.unit ? h`<div class="f h"><span>${a.name}: ${egp(a.price)} لكل ${a.per > 1 ? `${a.per} ` : ''}${a.unit}</span>${step(`data-addon="${a.id}" aria-label="العدد"`, x ? x.qty : '', '0', a.per)}</div>` : h`<div class="f h"><span>+${egp(a.price)} على الحجز</span><label class="f c"><span>${a.name}</span><input type="checkbox" data-addon="${a.id}" ${raw(x ? 'checked' : '')}></label></div>`; })}
       ${F('ملاحظات', h`<textarea name="notes" rows="2">${b.notes || ''}</textarea>`)}`,
     side: h`<h2>الحساب</h2><div class="quote" aria-live="polite"></div>`,
     init(f, m) {
-      const Q = $('.quote', f), w = (k) => $(`[data-w=${k}]`, f), svc = () => cat.services.find((s) => s.id === +val(f, 'service_id')); let seq = 0, lastSvc = b.id ? b.service_id : null;
+      const Q = $('.quote', f), w = (k) => $(`[data-w=${k}]`, f), svc = () => cat.services.find((s) => s.id === +val(f, 'service_id')); const tabOf = bindPick(f, 'service_id'); let seq = 0, lastSvc = b.id ? b.service_id : null;
       f.read = () => ({ id: b.id, project_id: b.id ? b.project_id : +val(f, 'project_id') || 0, service_id: +val(f, 'service_id'), sub_id: +val(f, 'sub_id') || null, date: val(f, 'date'), from: val(f, 'from'), to: val(f, 'to'), profile_id: +val(f, 'profile_id'), qty: whole(val(f, 'qty')) ?? (svc().category === 'raw' ? 0 : 1), unit_price: money(val(f, 'unit_price'), 'السعر'), addons: $$('[data-addon]', f).map((a) => ({ addon_id: +a.dataset.addon, qty: a.type === 'checkbox' ? +a.checked : whole(a.value) || 0 })), notes: val(f, 'notes') });
       const times = (from, to) => { // كل ربع ساعة من بداية يوم الشغل، والنهاية جنبها المدة
         const o = st.settings.open_hour * 60, F0 = mins(from), L = [...new Set([...Array.from({ length: 96 }, (_, k) => (o + k * 15) % 1440), F0])].sort((x, y) => ((x - o + 1440) % 1440) - ((y - o + 1440) % 1440));
@@ -59,10 +61,11 @@ export async function bookingForm(b = {}) {
         } catch (e) { if (n !== seq) return; Q.className = 'quote bad'; set(Q, h`${e.message}${e.code === 'UNPAID' ? h` <button class="link" type="button" data-pay>سجّل دفعة</button>` : ''}`); }
       };
       const sync = () => {
-        const s = svc(), L = S.subs.filter((x) => x.service_id === s.id && x.status === 'active'), keep = $('[name=sub_id]', f).dataset.init ? val(f, 'sub_id') : String(b.sub_id || (b.id ? '' : L[0]?.id || ''));
+        tabOf();
+        const s = svc(), L = S.subs.filter((x) => x.service_id === s.id && x.status === 'active'), keep = $('[name=sub_id]', f).dataset.init ? val(f, 'sub_id') : String(b.sub_id || (b.id && !b.fresh ? '' : L[0]?.id || ''));
         set($('[name=sub_id]', f), h`${opts(L.map((x) => [x.id, `يتخصم من ${x.name} (${x.project})، فاضل ${hrs(x.left)}`]), keep)}<option value="" ${raw(keep && L.some((x) => String(x.id) === keep) ? '' : 'selected')}>حساب ${s.unit === 'hour' ? 'بالساعة' : 'بالسعر'}</option>`);
         const sub = !!val(f, 'sub_id'); w('sub').hidden = !L.length; w('profile').hidden = s.category !== 'raw'; w('qty').hidden = sub || (s.unit === 'hour' && s.category !== 'raw'); w('price').hidden = sub;
-        $('[data-ql]', f).textContent = s.category === 'raw' ? 'عدد الفيديوهات' : s.unit === 'halfday' ? 'عدد أنصاف الأيام' : 'عدد الريلز';
+        $('[data-ql]', f).textContent = s.category === 'raw' ? 'عدد الفيديوهات' : s.unit === 'halfday' ? 'عدد أنصاف الأيام' : s.pack_n ? 'عدد الباقات' : 'عدد الريلز';
         $('[data-pl]', f).textContent = `سعر ${UNIT[s.unit]} (ج)${s.is_from ? ' يبدأ من' : ''}${s.extra_hour ? `، والساعة الزيادة ${egp(s.extra_hour)}` : ''}`; $('[name=unit_price]', f).placeholder = price(s.price) || 'اكتب السعر'; $('[name=qty]', f).placeholder = s.category === 'raw' ? '0' : '1';
         if (lastSvc !== null && lastSvc !== s.id) { $('[name=unit_price]', f).value = ''; $('[name=qty]', f).value = ''; } lastSvc = s.id; fit(); quote();
       };
@@ -124,19 +127,25 @@ export async function timerForm(start_at, preset) {
   if (st.timers.some((t) => t.status === 'open')) return;
   const l = await call('client.list'); let c = null, ps = [];
   const draw = (f) => { const q = val(f, 'q').trim().toLowerCase(); const m = l.filter((x) => !q || `${x.name} ${x.phone} ${x.pnames || ''}`.toLowerCase().includes(q)).slice(0, 6); f.first = m[0]; set($('[data-l]', f), m.length ? m.map((x) => h`<button class="pick" type="button" data-id="${x.id}"><span class="who">${ava(x.name)}<span><b>${x.name}</b><span class="mute small">${x.phone}</span></span></span></button>`) : h`<p class="mute">مفيش عميل بالاسم ده.</p>`); };
-  const start = async (project_id, m) => { await call('timer.start', { project_id, start_at }); m.close(); done('الوقت بدأ'); };
-  const pick = async (id, f, m) => { c = await call('client.get', { id }); ps = c.projects.filter((p) => p.status === 'active'); if (!ps.length) ps = c.projects.filter((p) => p.status !== 'cancelled'); if (!ps.length) throw new Error('العميل ده مالوش مشروع شغال. اعمله مشروع الأول.'); if (ps.length === 1) return start(ps[0].id, m);
-    set($('.bd', f), h`<div class="f"><span>${c.name} عنده كذا مشروع. الوقت ده لأنهي واحد؟</span></div><div class="f" data-l>${ps.map((p) => h`<button class="pick" type="button" data-pid="${p.id}"><b>${p.name}</b></button>`)}</div>`); $('.pick', f).focus(); };
-  form({ title: 'تفتح وقت لمين؟', save: 'ابدأ الوقت', body: h`<p class="f mute">الوقت محسوب من ${t12(start_at)}، لحظة ما دوست على الزرار.</p><div class="f"><div class="row"><input name="q" placeholder="اكتب الاسم أو الرقم" aria-label="العميل" autocomplete="off"><button class="btn" type="button" data-newc>عميل جديد</button></div></div><div class="f" data-l></div>`,
-    init(f, m) { f.oninput = () => { if (!c) draw(f); }; f.onclick = (e) => { const b = e.target.closest('[data-id]'), p = e.target.closest('[data-pid]'); if (b) pick(+b.dataset.id, f, m).catch(m.error); if (p) start(+p.dataset.pid, m).catch(m.error); if (e.target.closest('[data-newc]')) clientForm({}, async (r) => { try { await call('timer.start', { project_id: r.project_id, start_at }); done('الوقت بدأ'); } catch (x) { toast(x.message, 1); } }); }; draw(f); if (preset) pick(preset, f, m).catch(m.error); },
-    async submit(f, m) { if (c) await start(ps[0].id, m); else if (f.first) await pick(f.first.id, f, m); else throw new Error('اختار العميل'); return false; } });
+  const start = async (f, m) => { await call('timer.start', { project_id: +val(f, 'project_id'), service_id: +val(f, 'service_id'), start_at }); m.close(); done('الوقت بدأ'); };
+  const pick = async (id, f, m) => { // بعد العميل: المشروع، ونوع الخدمة وتفاصيلها زي المنيو
+    const x = await call('client.get', { id }); ps = x.projects.filter((p) => p.status === 'active'); if (!ps.length) ps = x.projects.filter((p) => p.status !== 'cancelled'); if (!ps.length) throw new Error('العميل ده مالوش مشروع شغال. اعمله مشروع الأول.');
+    const hint = async (pid) => (await call('timer.hint', { project_id: pid })).service_id, L = bookable(st.catalog), h0 = await hint(ps[0].id); c = x;
+    set($('.bd', f), h`<div class="f tmw"><div class="who">${ava(x.name)}<div><b>${x.name}</b><span class="mute small">الوقت محسوب من ${t12(start_at)}</span></div></div><button class="btn sm" type="button" data-back>عميل تاني</button></div>${ps.length > 1 ? chips('المشروع', 'project_id', ps.map((p) => [p.id, p.name]), ps[0].id) : h`<input type="hidden" name="project_id" value="${ps[0].id}">`}${svcPick('هتصوروا إيه؟', 'service_id', L, L.some((s) => s.id === h0) ? String(h0) : undefined, st.catalog)}`);
+    $('[type=submit]', f).textContent = 'ابدأ الوقت'; const show = bindPick(f, 'service_id'); $('[name=service_id]:checked', f)?.focus({ preventScroll: true });
+    f.oninput = async (e) => { if (e.target.name !== 'project_id') return; const v = await hint(+val(f, 'project_id')).catch(() => null); const el = v && $(`[name=service_id][value="${v}"]`, f); if (el) { el.checked = true; show(); } };
+  };
+  form({ title: 'فتح وقت', save: 'التالي', mid: true, body: h`<p class="f mute">اختار العميل. الوقت محسوب من ${t12(start_at)}، لحظة ما دوست على الزرار.</p><div class="f"><div class="row"><input name="q" placeholder="اكتب الاسم أو الرقم" aria-label="العميل" autocomplete="off"><button class="btn" type="button" data-newc>عميل جديد</button></div></div><div class="f" data-l></div>`,
+    init(f, m) { f.oninput = () => { if (!c) draw(f); }; f.onclick = (e) => { const b = e.target.closest('[data-id]'); if (b) pick(+b.dataset.id, f, m).catch(m.error); if (e.target.closest('[data-back]')) timerForm(start_at); if (e.target.closest('[data-newc]')) clientForm({}, (r) => timerForm(start_at, r.id)); }; draw(f); if (preset) pick(preset, f, m).catch(m.error); },
+    async submit(f, m) { if (c) await start(f, m); else if (f.first) await pick(f.first.id, f, m); else throw new Error('اختار العميل'); return false; } });
 }
 export async function timerReview(id) {
   const t = (await call('timer.list')).find((x) => x.id === id); if (!t) return; const near = Math.max(15, Math.round(t.minutes / 15) * 15);
   const o = t.auto ? [60, 120, 180, 240] : [...new Set([Math.max(1, t.minutes), near, Math.ceil(t.minutes / 60) * 60 || 60])].sort((a, b) => a - b); const pickd = t.auto ? 240 : near; const from = t.start_at.slice(11, 16), date = t.start_at.slice(0, 10);
   const timer = { id: t.id, auto: t.auto, minutes: t.minutes, start_at: t.start_at, end_at: t.end_at, opts: o, pick: pickd };
   let b = null; if (t.booking_id) { b = await call('booking.get', { id: t.booking_id }); if (!['booked', 'done'].includes(b.status)) b = null; }
-  await bookingForm(b ? { ...b, start_at: `${date} ${from}:00`, end_at: `${date} ${hm(mins(from) + pickd)}:00`, timer } : { client_id: t.client_id, project_id: t.project_id, date, from, to: hm(mins(from) + pickd), timer });
+  if (b && t.service_id && t.service_id !== b.service_id) b = { ...b, service_id: t.service_id, sub_id: null, unit_price: null, qty: null, profile_id: null, fresh: true }; // اتغيرت الخدمة لحظة فتح الوقت
+  await bookingForm(b ? { ...b, start_at: `${date} ${from}:00`, end_at: `${date} ${hm(mins(from) + pickd)}:00`, timer } : { client_id: t.client_id, project_id: t.project_id, service_id: t.service_id || undefined, date, from, to: hm(mins(from) + pickd), timer });
 }
 
 export async function pickClient() {
@@ -173,23 +182,24 @@ export function refundForm(p) {
 // ---------- خدمة إضافية / خصم / باقة ----------
 export function chargeForm(p) {
   const S = st.catalog.services.filter((s) => s.active && s.unit !== 'hour'), A = st.catalog.addons.filter((a) => a.active);
-  form({ title: `خدمة على حساب ${p.name}`, save: 'إضافة على الحساب',
-    body: h`${F('الخدمة', h`<select name="pick"><option value="">خدمة جديدة بالاسم والمبلغ</option>${Object.keys(CAT).map((k) => { const l = S.filter((s) => s.category === k); return l.length ? h`<optgroup label="${CAT[k]}">${opts(l.map((s) => [`s${s.id}`, s.name]))}</optgroup>` : ''; })}<optgroup label="إضافات تصوير">${opts(A.map((a) => [`a${a.id}`, a.name]))}</optgroup></select>`)}
+  const own = ['own', 'خدمة بسعر خاص', h`<input type="radio" name="pick" value="" hidden><p class="spn">اكتب اسم الخدمة وسعرها تحت، وهتتضاف على حساب العميل ده بس.</p>`], more = A.length ? [['add', 'إضافات تصوير', h`<div class="scs">${A.map((a) => card('pick', `a${a.id}`, false, a.name, a.per > 1 ? `لكل ${a.per} ${a.unit}` : a.unit ? `لكل ${a.unit}` : 'مبلغ ثابت على الحجز', egp(a.price)))}</div>`]] : [];
+  form({ title: `خدمة على حساب ${p.name}`, save: 'إضافة على الحساب', mid: true,
+    body: h`${svcPick('الخدمة', 'pick', S, undefined, st.catalog, 's', [...more, own])}
       <div class="f" data-c>${F('اسم الخدمة', I('title'))}</div>${F(h`<b data-ql style="font-weight:400">العدد</b>`, I('qty', '1', 'inputmode="numeric"'), 't')}<div class="f t" data-c>${F('سعر الواحد (ج)', I('unit_price', '', 'inputmode="decimal"'))}</div><div class="f t" data-c>${F('تاريخ التسليم', I('due_date', '', 'type="date"'))}</div>
       <label class="f c" data-c><span>ضيفها في التسليمات</span><input type="checkbox" name="task" checked></label><div class="quote"><div class="r"><span>يتضاف على الحساب</span><b data-t>0 ج</b></div></div>`,
     init(f) {
-      const up = () => { const k = val(f, 'pick'), a = k[0] === 'a' && A.find((x) => x.id === +k.slice(1)), s = k[0] === 's' && S.find((x) => x.id === +k.slice(1)); $$('[data-c]', f).forEach((x) => (x.hidden = !!a)); $('[data-ql]', f).textContent = a ? (a.unit ? `عدد الـ${a.unit}` : 'العدد') : 'العدد';
+      const up = () => { const k = val(f, 'pick'), a = k[0] === 'a' && A.find((x) => x.id === +k.slice(1)), s = k[0] === 's' && S.find((x) => x.id === +k.slice(1)); $$('[data-c]', f).forEach((x) => (x.hidden = !!a)); $('[data-ql]', f).textContent = a ? (a.unit ? `العدد (${a.unit})` : 'العدد') : 'العدد';
         const n = parse(val(f, 'qty')) || 0, u = parse(val(f, 'unit_price')); $('[data-t]', f).textContent = egp(a ? Math.ceil(n / a.per) * a.price : n * (u === null ? s?.price || 0 : u * 100) || 0); f.elements.unit_price.placeholder = s ? price(s.price) || 'اكتب السعر' : ''; };
-      f.oninput = (e) => { if (e.target.name === 'pick') { const s = S.find((x) => `s${x.id}` === e.target.value), a = A.find((x) => `a${x.id}` === e.target.value); f.elements.title.value = s ? s.name : ''; f.elements.unit_price.value = ''; f.elements.qty.value = a ? a.per : 1; f.elements.task.checked = !s || !!s.delivers; } up(); }; up();
+      f.oninput = (e) => { if (e.target.name === 'pick') { const s = S.find((x) => `s${x.id}` === e.target.value), a = A.find((x) => `a${x.id}` === e.target.value); f.elements.title.value = s ? s.name : ''; f.elements.unit_price.value = ''; f.elements.qty.value = a ? a.per : 1; f.elements.task.checked = !s || !!s.delivers; } up(); }; bindPick(f, 'pick'); f.oninput({ target: $('input[name=pick]:checked', f) || { name: 'pick', value: '' } });
     },
     submit: async (f) => { const k = val(f, 'pick'); await call('charge.add', { project_id: p.id, addon_id: k[0] === 'a' ? +k.slice(1) : null, service_id: k[0] === 's' ? +k.slice(1) : null, title: val(f, 'title'), qty: whole(val(f, 'qty')), unit_price: money(val(f, 'unit_price'), 'السعر'), task: f.elements.task.checked, due_date: val(f, 'due_date') }); done('اتضافت الخدمة'); } });
 }
 export const discountForm = (p) => form({ title: `خصم على ${p.name}`, save: 'تطبيق الخصم', body: h`${F('الخصم (ج)', I('amount', '', 'inputmode="decimal"'), 'h')}${F('السبب', I('reason'), 'h')}`, submit: async (f) => { await call('charge.discount', { project_id: p.id, amount: money(val(f, 'amount')), reason: val(f, 'reason') }); done('اتسجل الخصم'); } });
 export function subForm(p) {
-  const P = st.catalog.plans.filter((x) => x.active);
-  form({ title: `اشتراك باقة: ${p.name}`, save: 'تسجيل الباقة',
-    body: h`${chips('الباقة', 'plan_id', P.map((x) => [x.id, x.name]))}${F('سعر الباقة (ج)', I('price', '', 'inputmode="decimal"'), 't')}${F('خصم (ج)', I('discount', '', 'inputmode="decimal" placeholder="0"'), 't')}${F('ساعات هدية', I('gift', '', 'inputmode="decimal" placeholder="0"'), 't')}${F('هدايا وامتيازات (كل هدية في سطر)', h`<textarea name="perks" rows="2" placeholder="ريل هدية&#10;2 × برومو هدية"></textarea>`)}<div class="quote"></div>`,
-    init(f) { const up = () => { const x = P.find((y) => y.id === +val(f, 'plan_id')); if (!x) return; f.elements.price.placeholder = price(x.price) || 'اكتب السعر'; const u = parse(val(f, 'price')), t = u === null ? x.price : u * 100, n = t == null ? null : t - (parse(val(f, 'discount')) || 0) * 100; set($('.quote', f), n == null ? h`<span class="mute">سعر الباقة دي لسه مش متحدد. اكتبه هنا، أو سجله في الإعدادات مرة واحدة.</span>` : h`<div class="r"><span>${hrs(x.minutes + Math.round((parse(val(f, 'gift')) || 0) * 60))}</span><b>${egp(n)}</b></div><div class="small mute">الحجز بيفتح بعد دفع ${egp(Math.ceil((n * st.settings.min_paid_pct) / 100))} على الأقل (${st.settings.min_paid_pct}%).</div>`); }; f.oninput = up; up(); },
+  const P = st.catalog.plans.filter((x) => x.active), G = st.catalog.services.map((s) => [s, P.filter((x) => x.service_id === s.id).sort((a, b) => a.minutes - b.minutes)]).filter((x) => x[1].length);
+  form({ title: `اشتراك باقة: ${p.name}`, save: 'تسجيل الباقة', mid: true,
+    body: h`${picker('الباقة', G.map(([s, l]) => [`p${s.id}`, s.name, h`<div class="scs">${l.map((x) => card('plan_id', x.id, x === G[0][1][0], x.name.split(' - ')[0], '', x.price == null ? 'السعر مش متسجل' : egp(x.price), x.price == null ? '' : `الساعة بتقف بـ ${egp(Math.round((x.price * 60) / x.minutes / 100) * 100)}`))}</div>`]), `p${G[0]?.[0].id}`)}${F('سعر الباقة (ج)', I('price', '', 'inputmode="decimal"'), 't')}${F('خصم (ج)', I('discount', '', 'inputmode="decimal" placeholder="0"'), 't')}${F('ساعات هدية', I('gift', '', 'inputmode="decimal" placeholder="0"'), 't')}${F('هدايا وامتيازات (كل هدية في سطر)', h`<textarea name="perks" rows="2" placeholder="ريل هدية&#10;2 × برومو هدية"></textarea>`)}<div class="quote"></div>`,
+    init(f) { const up = () => { const x = P.find((y) => y.id === +val(f, 'plan_id')); if (!x) return; f.elements.price.placeholder = price(x.price) || 'اكتب السعر'; const u = parse(val(f, 'price')), t = u === null ? x.price : u * 100, n = t == null ? null : t - (parse(val(f, 'discount')) || 0) * 100; set($('.quote', f), n == null ? h`<span class="mute">سعر الباقة دي لسه مش متحدد. اكتبه هنا، أو سجله في الإعدادات مرة واحدة.</span>` : h`<div class="r"><span>${hrs(x.minutes + Math.round((parse(val(f, 'gift')) || 0) * 60))}</span><b>${egp(n)}</b></div><div class="small mute">الحجز بيفتح بعد دفع ${egp(Math.ceil((n * st.settings.min_paid_pct) / 100))} على الأقل (${st.settings.min_paid_pct}%).</div>`); }; f.oninput = up; bindPick(f, 'plan_id'); up(); },
     submit: async (f) => { const perks = val(f, 'perks').split('\n').map((x) => x.trim()).filter(Boolean).map((x) => { const m = x.match(/^(\d+)\s*[×xX*]\s*(.+)$/); return m ? { qty: +m[1], title: m[2] } : { qty: 1, title: x }; }); await call('sub.create', { project_id: p.id, plan_id: +val(f, 'plan_id'), price: money(val(f, 'price'), 'السعر'), discount: money(val(f, 'discount'), 'الخصم') || 0, gift_minutes: Math.round((parse(val(f, 'gift')) || 0) * 60), perks }); done('اتسجلت الباقة'); } });
 }
 export const perkForm = (s) => form({ title: `امتياز على ${s.name}`, save: 'إضافة',

@@ -1,6 +1,7 @@
 // منيو الأسعار: بيتبني من الأسعار المسجلة في البرنامج، ونفسه اللي بيطلع PDF
 import { h, raw, num, egp, hrs, UNIT } from './lib.js';
 import { FULL } from './brand.js';
+import { split } from './pick.js';
 const PER = { hour: 'للساعة', piece: '', halfday: 'لنصف اليوم', month: 'في الشهر' };
 const money = (v) => num(v / 100);
 const price = (x) => (x.price == null ? h`<b class="ask">السعر عند الطلب</b>` : h`${x.is_from ? h`<small>يبدأ من</small> ` : ''}<b>${money(x.price)}</b> <small>جنيه${PER[x.unit] ? ` ${PER[x.unit]}` : ''}</small>`);
@@ -13,8 +14,7 @@ export function menu(c, s) {
   const packs = (x) => { const l = plans.filter((p) => p.service_id === x.id && p.price != null).sort((a, b) => a.minutes - b.minutes); return l.length ? h`<table><thead><tr><th>الباقة</th><th>الساعات</th><th>السعر</th><th>الساعة بتقف بـ</th></tr></thead><tbody>${l.map((p) => h`<tr><td>${pn(p)}</td><td>${hrs(p.minutes)}</td><td><b>${egp(p.price)}</b></td><td>${egp(Math.round((p.price * 60) / p.minutes / 100) * 100)}</td></tr>`)}</tbody></table>` : ''; };
   const shoot = by('shoot', (x) => !x.external), reels = by('reels', (x) => !x.external), ext = on.filter((x) => x.external), rent = by('raw'), xh = [...new Set(reels.filter((x) => x.extra_hour).map((x) => x.extra_hour))];
   const hasPacks = shoot.some((x) => plans.some((p) => p.service_id === x.id && p.price != null)), r0 = rent.find((x) => x.price != null);
-  // الريل الواحد قدام باقاته في نفس السطر
-  const kids = reels.filter((x) => x.pack_of && x.price != null && reels.some((y) => y.id === x.pack_of && y.price != null)), Ns = [...new Set(kids.map((x) => x.pack_n))].sort((a, b) => a - b), bases = reels.filter((x) => kids.some((k) => k.pack_of === x.id)).sort((a, b) => a.price - b.price), rest = reels.filter((x) => !kids.includes(x) && !bases.includes(x));
+  const { kids, Ns, bases, rest } = split(reels);
   const grid = bases.length ? h`<div class="bx"><table class="gr"><thead><tr><th>نوع الريل</th><th>الريل الواحد</th>${Ns.map((n) => h`<th>باقة ${n} ريلز</th>`)}</tr></thead><tbody>${bases.map((x) => h`<tr><td><h4>${x.name.split(' - ').pop()}</h4><p>${x.details}</p></td><td><b>${egp(x.price)}</b></td>${Ns.map((n) => { const k = kids.find((y) => y.pack_of === x.id && y.pack_n === n); return h`<td>${k ? h`<b>${egp(k.price)}</b><small>الريل بـ ${egp(Math.round(k.price / n / 100) * 100)}</small>` : '-'}</td>`; })}</tr>`)}</tbody></table></div>` : '';
   const reelNote = xh.length === 1 ? `الريل الواحد مع المنتاج شامل ساعة تصوير، وكل ساعة زيادة بـ ${egp(xh[0])}.` : '';
   return h`<div class="pm"><header><div class="lg">${s.logo ? h`<img src="${s.logo}" alt="${s.studio_name}">` : /^fekra studio$/i.test(s.studio_name.trim()) ? raw(FULL) : h`<b>${s.studio_name}</b>`}</div><div><h2>منيو الأسعار</h2><p>الخدمات والباقات والأسعار بالجنيه المصري</p>${s.phone || s.address ? h`<p>${s.phone ? h`<bdi dir="ltr">${s.phone}</bdi>` : ''}${s.phone && s.address ? '، ' : ''}${s.address}</p>` : ''}</div></header>

@@ -125,7 +125,7 @@ else {
       const from = path.join(__dirname, 'build', 'icon.ico'), to = path.join(path.dirname(process.execPath), 'icon.ico');
       try { const b = fs.readFileSync(from); if (fs.existsSync(to) && !b.equals(fs.readFileSync(to))) { fs.writeFileSync(to, b); require('child_process').execFile('ie4uinit.exe', ['-show'], () => {}); } } catch {}
     }
-    win = new BrowserWindow({ width: 1360, height: 860, minWidth: 1040, minHeight: 640, show: false, backgroundColor: '#F3F5F9', title: 'Fekra Studio', icon: path.join(__dirname, 'build', 'icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
+    win = new BrowserWindow({ width: 1360, height: 860, minWidth: 1040, minHeight: 640, show: false, backgroundColor: '#F2F6F6', title: 'Fekra Studio', icon: path.join(__dirname, 'build', 'icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); win.webContents.on('will-navigate', (e) => e.preventDefault());
     win.on('close', onClose); win.on('query-session-end', () => { quitting = true; }); win.on('session-end', () => { quitting = true; }); tick(); setInterval(tick, process.env.FEKRA_DATA ? 1000 : 20000);
     win.once('ready-to-show', () => { if (!process.env.FEKRA_DATA) win.maximize(); win.show(); });

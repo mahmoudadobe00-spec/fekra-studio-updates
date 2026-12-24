@@ -64,11 +64,11 @@ export function ask(text, yes, { red, no = 'رجوع', title = 'متأكد؟' } 
   return new Promise((ok) => { d.returnValue = ''; d.onclose = () => ok(d.returnValue === 'yes'); d.showModal(); });
 }
 // نافذة إدخال. submit بيرجع false لو النافذة تفضل مفتوحة
-export function form({ title, body, save, submit, init, extra, side }) {
+export function form({ title, body, save, submit, init, extra, side, mid }) {
   const d = $('#dlg'); set(d, h`<form novalidate><div class="hd"><span>${title}</span><button class="btn" type="button" data-x aria-label="قفل">${ico('x')}</button></div><div class="md"><div class="bd">${body}</div>${side ? h`<aside>${side}</aside>` : ''}</div><div class="ft"><button class="btn main" type="submit">${save}</button><button class="btn" type="button" data-x>رجوع</button>${extra}<span class="err" role="alert"></span></div></form>`);
   const f = $('form', d), err = $('.err', d), btn = $('[type=submit]', d); let busy = false;
   const error = (e) => { err.replaceChildren(typeof e === 'string' ? e : e.message); };
-  d.className = side ? 'wide' : ''; $$('[data-x]', d).forEach((x) => (x.onclick = () => d.close()));
+  d.className = side ? 'wide' : mid ? 'mid' : ''; $$('[data-x]', d).forEach((x) => (x.onclick = () => d.close()));
   f.onsubmit = async (ev) => {
     ev.preventDefault(); if (busy) return; busy = true; btn.disabled = true; err.textContent = '';
     try { if ((await submit(f, { error, close: () => d.close() })) !== false) d.close(); } catch (e) { error(e); } finally { busy = false; btn.disabled = false; }

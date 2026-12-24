@@ -164,6 +164,13 @@ function open({ dir, now = () => new Date() }) {
   }
   let packs = 0;
   if (db.prepare('PRAGMA user_version').get().user_version < 7) { db.exec('BEGIN'); packs = reelPacks(db); db.exec("UPDATE services SET details='إيجار الاستوديو للساعة، وتكلفة كل فيديو بتتضاف عليه' WHERE category='raw' AND details='أي عدد فيديوهات، وكل فيديو بنسبة من قيمة الحجز'; PRAGMA user_version=7; COMMIT"); }
+  let dayGone = 0;
+  if (db.prepare('PRAGMA user_version').get().user_version < 8) { // Content Day اتشالت من الخدمات، ولو عليها شغل قديم بتستخبى بس
+    db.exec('BEGIN');
+    for (const { id } of db.prepare("SELECT id FROM services WHERE category='reels' AND lower(trim(name))='content day' AND deleted=0").all()) { dayGone++; try { db.prepare('DELETE FROM services WHERE id=?').run(id); } catch { db.prepare('UPDATE services SET deleted=1, active=0 WHERE id=?').run(id); } }
+    db.exec('PRAGMA user_version=8; COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 9) db.exec('BEGIN; ALTER TABLE timers ADD COLUMN service_id INTEGER REFERENCES services(id); PRAGMA user_version=9; COMMIT'); // الوقت المفتوح بيفتكر الخدمة
   const cache = new Map();
   const q = (sql) => { if (!cache.has(sql)) cache.set(sql, db.prepare(sql)); return cache.get(sql); };
   const get = (sql, ...a) => q(sql).get(...a);
@@ -188,6 +195,7 @@ function open({ dir, now = () => new Date() }) {
   if (priced) tx(() => log('settings', 'اتسجلت قائمة أسعار 2026'));
   if (packs) tx(() => log('settings', 'باقات الريلز اتظبطت على أسعار الريل البسيط والمتوسط والاحترافي'));
   if (cleaned) tx(() => log('settings', 'خدمات إدارة القنوات اتشالت من قائمة الأسعار'));
+  if (dayGone) tx(() => log('settings', 'خدمة Content Day اتشالت من قائمة الأسعار'));
   const need = (table, id, label) => get(`SELECT * FROM ${table} WHERE id=?`, int(id, label, { min: 1 })) || fail(`${label} مش موجود`, 'NOT_FOUND');
   const pname = (id) => { const r = get('SELECT p.name p, c.name c FROM projects p JOIN clients c ON c.id=p.client_id WHERE p.id=?', id); return `${r.c} / ${r.p}`; };
   const settings = () => { const o = { ...DEFAULTS }; for (const r of all('SELECT * FROM settings')) o[r.key] = JSON.parse(r.value); return o; };
@@ -301,7 +309,9 @@ function open({ dir, now = () => new Date() }) {
 
   // ---------- الوقت المفتوح: بيبدأ من لحظة الضغط، وينزل في الحساب بعد المراجعة بس ----------
   const TIMER_MAX = 4 * 60;
-  const TSEL = 'SELECT t.*, p.name project, p.client_id, c.name client FROM timers t JOIN projects p ON p.id=t.project_id JOIN clients c ON c.id=p.client_id';
+  // لو ليه حجز دلوقتي أو خلال ساعة، الوقت ينزل على نفس الحجز ومايتحسبش مرتين
+  const nearBooking = (pid, at) => { const z = toDate(at); z.setHours(z.getHours() + 1); return get("SELECT id, service_id FROM bookings WHERE project_id=? AND status='booked' AND start_at<=? AND end_at>? ORDER BY start_at", pid, stamp(z), at); };
+  const TSEL = 'SELECT t.*, p.name project, p.client_id, c.name client, s.name service FROM timers t LEFT JOIN services s ON s.id=t.service_id JOIN projects p ON p.id=t.project_id JOIN clients c ON c.id=p.client_id';
   const elapsed = (a, z) => Math.max(0, Math.floor((toDate(z) - toDate(a)) / 60000));
   const tick = () => tx(() => all(`${TSEL} WHERE t.status='open'`).flatMap((t) => {
     const m = elapsed(t.start_at, ts());
@@ -314,12 +324,14 @@ function open({ dir, now = () => new Date() }) {
 
   const api = {
     'timer.list': () => all(`${TSEL} WHERE t.status IN ('open','review') ORDER BY t.id`).map((t) => ({ ...t, minutes: elapsed(t.start_at, t.end_at || ts()) })),
-    'timer.start': ({ project_id, start_at }) => tx(() => {
+    // الخدمة المتوقعة: حجزه القريب، بعدها باقته الشغالة، بعدها آخر حاجة اتعملت في المشروع
+    'timer.hint': ({ project_id }) => { const p = need('projects', project_id, 'المشروع'), b = nearBooking(p.id, ts()); const x = b || get("SELECT service_id FROM subs WHERE project_id=? AND status='active' ORDER BY id", p.id) || get("SELECT service_id FROM bookings WHERE project_id=? AND status IN ('booked','done') ORDER BY start_at DESC", p.id); return { service_id: x ? x.service_id : null, booking: !!b }; },
+    'timer.start': ({ project_id, service_id, start_at }) => tx(() => {
       const p = need('projects', project_id, 'المشروع'), n = ts(), at = start_at && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(start_at) && start_at <= n && elapsed(start_at, n) <= 60 ? start_at : n;
       const cur = get(`${TSEL} WHERE t.status='open'`); if (cur) fail(`في وقت مفتوح لـ ${cur.client}. اقفله الأول.`, 'OPEN');
-      const z = toDate(at); z.setHours(z.getHours() + 1); // لو ليه حجز دلوقتي أو خلال ساعة، الوقت ينزل على نفس الحجز ومايتحسبش مرتين
-      const b = get("SELECT id FROM bookings WHERE project_id=? AND status='booked' AND start_at<=? AND end_at>? ORDER BY start_at", p.id, stamp(z), at);
-      const id = ins('timers', { project_id: p.id, booking_id: b ? b.id : null, start_at: at }); log('booking', `فتح وقت الساعة ${t12(at)}${b ? ' على الحجز بتاعه' : ''}`, { project_id: p.id }); return { id };
+      const s = service_id ? need('services', service_id, 'الخدمة') : null; if (s && (!s.active || s.deleted)) fail('الخدمة دي مش شغالة دلوقتي');
+      const b = nearBooking(p.id, at);
+      const id = ins('timers', { project_id: p.id, booking_id: b ? b.id : null, service_id: s ? s.id : null, start_at: at }); log('booking', `فتح وقت${s ? ` ${s.name}` : ''} الساعة ${t12(at)}${b ? ' على الحجز بتاعه' : ''}`, { project_id: p.id }); return { id };
     }),
     'timer.stop': ({ id }) => tx(() => { const t = need('timers', id, 'الوقت'); if (t.status !== 'open') return; const n = ts(); upd('timers', t.id, { status: 'review', end_at: n }); log('booking', `قفل الوقت الساعة ${t12(n)}، والمدة ${hrs(elapsed(t.start_at, n))}`, { project_id: t.project_id }); }),
     'timer.drop': ({ id }) => tx(() => { const t = need('timers', id, 'الوقت'); if (!['open', 'review'].includes(t.status)) fail('الوقت ده اتسجل خلاص'); upd('timers', t.id, { status: 'dropped', end_at: t.end_at || ts() }); log('booking', `الوقت اللي بدأ ${t12(t.start_at)} اتشال من غير ما يتسجل`, { project_id: t.project_id }); }),

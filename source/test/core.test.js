@@ -133,10 +133,10 @@ test('فتح وقت: تذكير كل ساعة، قفل بعد 4 ساعات، و�
 
 test('قائمة أسعار 2026، والتحديث مابيغيرش سعر متعدل', () => {
   const a = mk(), c = a.c('catalog.get'), P = (n) => c.services.find((x) => x.name === n)?.price / 100;
-  const want = { 'شرح على الشاشة التفاعلية': 250, 'شرح على الآيباد': 300, 'تصوير ريل من غير منتاج': 500, 'باقة 10 ريلز - من غير منتاج': 4000, 'باقة 30 ريلز - من غير منتاج': 10000, 'Content Day': 5000, 'منتاج ريلز Basic': 150, 'منتاج ريلز Medium': 300, 'منتاج ريلز Advanced': 600, 'تصوير خارجي': 6000, 'تصوير RAW - تأجير الاستوديو': 500 };
+  const want = { 'شرح على الشاشة التفاعلية': 250, 'شرح على الآيباد': 300, 'تصوير ريل من غير منتاج': 500, 'باقة 10 ريلز - من غير منتاج': 4000, 'باقة 30 ريلز - من غير منتاج': 10000, 'منتاج ريلز Basic': 150, 'منتاج ريلز Medium': 300, 'منتاج ريلز Advanced': 600, 'تصوير خارجي': 6000, 'تصوير RAW - تأجير الاستوديو': 500 };
   for (const [n, v] of Object.entries(want)) assert.equal(P(n), v, n);
   assert.deepEqual([1, 2].map((s) => c.plans.filter((x) => x.service_id === s).sort((x, y) => x.minutes - y.minutes).map((x) => [x.minutes / 60, x.price / 100])), [[[10, 2300], [20, 4000], [30, 5700], [50, 9000]], [[10, 2800], [20, 5000], [30, 6300], [50, 10000]]]);
-  a.db.exec("DELETE FROM services WHERE id>11; DELETE FROM plans WHERE minutes=3000; UPDATE services SET price=NULL WHERE id IN (2,8); UPDATE services SET price=77700 WHERE id=1; UPDATE services SET name='منتاج فيديو' WHERE id=8; UPDATE plans SET price=NULL; UPDATE plans SET price=12300, name='باقتي' WHERE id=1; ALTER TABLE services DROP COLUMN deleted; ALTER TABLE services DROP COLUMN pack_of; ALTER TABLE services DROP COLUMN pack_n; ALTER TABLE plans DROP COLUMN deleted; ALTER TABLE addons DROP COLUMN deleted; ALTER TABLE raw_profiles DROP COLUMN deleted; ALTER TABLE payments DROP COLUMN old; ALTER TABLE services DROP COLUMN extra_hour; ALTER TABLE bookings DROP COLUMN extra_hour; PRAGMA user_version=3"); a.close();
+  a.db.exec("DELETE FROM services WHERE id>11; DELETE FROM plans WHERE minutes=3000; UPDATE services SET price=NULL WHERE id IN (2,8); UPDATE services SET price=77700 WHERE id=1; UPDATE services SET name='منتاج فيديو' WHERE id=8; UPDATE plans SET price=NULL; UPDATE plans SET price=12300, name='باقتي' WHERE id=1; ALTER TABLE services DROP COLUMN deleted; ALTER TABLE services DROP COLUMN pack_of; ALTER TABLE services DROP COLUMN pack_n; ALTER TABLE plans DROP COLUMN deleted; ALTER TABLE addons DROP COLUMN deleted; ALTER TABLE raw_profiles DROP COLUMN deleted; ALTER TABLE payments DROP COLUMN old; ALTER TABLE services DROP COLUMN extra_hour; ALTER TABLE bookings DROP COLUMN extra_hour; ALTER TABLE timers DROP COLUMN service_id; PRAGMA user_version=3"); a.close();
   const b = open({ dir: a.dir }), d = b.call('catalog.get'); assert.equal(d.services.find((x) => x.id === 1).price, 77700); assert.equal(d.services.find((x) => x.id === 2).price, 30000); assert.deepEqual([d.plans.find((x) => x.id === 1).price, d.plans.find((x) => x.id === 1).name], [12300, 'باقتي']); assert.equal(d.plans.length, 8); b.close();
 });
 
@@ -176,7 +176,16 @@ test('حذف خدمة وباقة: القديم يفضل سليم، وإدارة 
 
 test('ترقية: قناة عليها شغل بتستخبى والحساب يفضل', () => {
   const a = mk(), { project_id: p, id: c } = cl(a); a.db.exec("INSERT INTO services(id,category,name,unit,price) VALUES(90,'channel','إدارة قناة Basic','month',280000),(91,'channel','إدارة قناة Full','month',850000)"); a.c('charge.add', { project_id: p, service_id: 90, qty: 1 }); const due = a.c('client.get', { id: c }).due; assert.equal(due, 280000);
-  a.db.exec('ALTER TABLE services DROP COLUMN deleted; ALTER TABLE services DROP COLUMN pack_of; ALTER TABLE services DROP COLUMN pack_n; ALTER TABLE plans DROP COLUMN deleted; ALTER TABLE addons DROP COLUMN deleted; ALTER TABLE raw_profiles DROP COLUMN deleted; PRAGMA user_version=5'); a.close(); const b = open({ dir: a.dir }), l = b.call('catalog.get').services; assert.deepEqual([l.find((x) => x.id === 90).deleted, l.find((x) => x.id === 91)], [1, undefined]); assert.equal(b.call('client.get', { id: c }).due, due); b.close();
+  a.db.exec('ALTER TABLE services DROP COLUMN deleted; ALTER TABLE services DROP COLUMN pack_of; ALTER TABLE services DROP COLUMN pack_n; ALTER TABLE plans DROP COLUMN deleted; ALTER TABLE addons DROP COLUMN deleted; ALTER TABLE raw_profiles DROP COLUMN deleted; ALTER TABLE timers DROP COLUMN service_id; PRAGMA user_version=5'); a.close(); const b = open({ dir: a.dir }), l = b.call('catalog.get').services; assert.deepEqual([l.find((x) => x.id === 90).deleted, l.find((x) => x.id === 91)], [1, undefined]); assert.equal(b.call('client.get', { id: c }).due, due); b.close();
+});
+
+test('Content Day اتشالت، ولو عليها شغل بتستخبى والحساب يفضل', () => {
+  for (const used of [false, true]) {
+    const a = mk(), { project_id: p, id: c } = cl(a); assert.equal(a.c('catalog.get').services.some((x) => /content day/i.test(x.name)), false);
+    a.db.exec("INSERT INTO services(id,category,name,unit,price) VALUES(90,'reels','Content Day','piece',500000)"); if (used) a.c('charge.add', { project_id: p, service_id: 90, qty: 1 });
+    const n = a.c('catalog.get').services.length; a.db.exec('ALTER TABLE timers DROP COLUMN service_id; PRAGMA user_version=7'); a.close(); const b = open({ dir: a.dir }), l = b.call('catalog.get').services;
+    assert.equal(l.find((x) => x.id === 90)?.deleted, used ? 1 : undefined); assert.equal(l.length, used ? n : n - 1); assert.equal(b.call('client.get', { id: c }).due, used ? 500000 : 0); b.close();
+  }
 });
 
 test('باقات الريلز على مستويات المنتاج: بتتحسب من سعر الاستوديو الحالي', () => {
@@ -184,10 +193,17 @@ test('باقات الريلز على مستويات المنتاج: بتتحسب
   assert.deepEqual([10, 30].map((n) => ['من غير منتاج', 'منتاج بسيط', 'منتاج متوسط', 'منتاج احترافي'].map((l) => P(w, `باقة ${n} ريلز - ${l}`))), [[4000, 6000, 7500, 9000], [10000, 16000, 20500, 25000]]);
   const { project_id: p, id: c } = cl(a), k = a.c('catalog.get').services.find((x) => x.name === 'باقة 10 ريلز - منتاج متوسط'); a.c('charge.add', { project_id: p, service_id: k.id, qty: 1 }); assert.equal(a.c('client.get', { id: c }).due, 750000);
   a.c('service.save', { ...k, price: 800000 }); assert.deepEqual([k.pack_of, k.pack_n], [4, 10]); assert.equal(a.c('catalog.get').services.find((x) => x.id === k.id).pack_n, 10);
-  const b = mk(); b.db.exec("DELETE FROM services WHERE pack_n IS NOT NULL AND name NOT LIKE '%من غير منتاج'; UPDATE services SET name='باقة تصوير '||pack_n||' ريلز' WHERE pack_n IS NOT NULL; UPDATE services SET price=80000 WHERE id=3; ALTER TABLE services DROP COLUMN pack_of; ALTER TABLE services DROP COLUMN pack_n; PRAGMA user_version=6"); b.close(); const d = open({ dir: b.dir }); assert.equal(P(d, 'باقة 10 ريلز - منتاج بسيط'), 7000); d.close();
+  const b = mk(); b.db.exec("DELETE FROM services WHERE pack_n IS NOT NULL AND name NOT LIKE '%من غير منتاج'; UPDATE services SET name='باقة تصوير '||pack_n||' ريلز' WHERE pack_n IS NOT NULL; UPDATE services SET price=80000 WHERE id=3; ALTER TABLE services DROP COLUMN pack_of; ALTER TABLE services DROP COLUMN pack_n; ALTER TABLE timers DROP COLUMN service_id; PRAGMA user_version=6"); b.close(); const d = open({ dir: b.dir }); assert.equal(P(d, 'باقة 10 ريلز - منتاج بسيط'), 7000); d.close();
 });
 
 test('RAW: تكلفة الفيديو بتتضاف على إيجار الاستوديو', () => {
   const a = mk(), { project_id: p } = cl(a), T = (profile_id, qty, to) => a.c('booking.quote', bk(p, { service_id: 7, profile_id, qty, date: '2026-12-28', from: '10:00', to })).total;
   assert.deepEqual([T(1, 1, '11:00'), T(2, 1, '11:00'), T(3, 1, '11:00'), T(1, 3, '12:00')], [62500, 65000, 67500, 175000]);
+});
+
+test('الوقت المفتوح: الخدمة بتتختار وقت الفتح وبتظهر عند القفل', () => {
+  const a = mk(), p = cl(a).project_id; a.set(new Date(2026, 11, 23, 10, 0, 0)); assert.equal(a.c('timer.hint', { project_id: p }).service_id, null);
+  const { id } = a.c('timer.start', { project_id: p, service_id: 4 }); const t = a.c('timer.list')[0]; assert.equal(t.service_id, 4); assert.match(t.service, /متوسط/); a.c('timer.drop', { id });
+  a.c('booking.save', bk(p, { service_id: 7, profile_id: 1, qty: 0, date: '2026-12-23', from: '10:30', to: '11:30' })); assert.deepEqual(a.c('timer.hint', { project_id: p }), { service_id: 7, booking: true });
+  a.no('timer.start', { project_id: p, service_id: 9999 }, 'NOT_FOUND'); assert.equal(a.c('timer.list').length, 0); a.close();
 });
