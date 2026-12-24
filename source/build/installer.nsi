@@ -28,10 +28,10 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Arabic"
-VIProductVersion "1.5.2.0"
+VIProductVersion "1.6.0.0"
 VIAddVersionKey /LANG=${LANG_ARABIC} "ProductName" "Fekra Studio"
 VIAddVersionKey /LANG=${LANG_ARABIC} "FileDescription" "Fekra Studio Setup"
-VIAddVersionKey /LANG=${LANG_ARABIC} "FileVersion" "1.5.2"
+VIAddVersionKey /LANG=${LANG_ARABIC} "FileVersion" "1.6.0"
 VIAddVersionKey /LANG=${LANG_ARABIC} "LegalCopyright" "Fekra Studio"
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -104,7 +104,7 @@ Section
   CreateShortCut "$SMPROGRAMS\Fekra Studio.lnk" "$INSTDIR\Fekra Studio.exe" "" "$INSTDIR\icon.ico"
   WriteRegStr HKCU "Software\Fekra Studio" "dir" "$INSTDIR"
   WriteRegStr HKCU "${UN}" "DisplayName" "Fekra Studio"
-  WriteRegStr HKCU "${UN}" "DisplayVersion" "1.5.2"
+  WriteRegStr HKCU "${UN}" "DisplayVersion" "1.6.0"
   WriteRegStr HKCU "${UN}" "Publisher" "Fekra Studio"
   WriteRegStr HKCU "${UN}" "DisplayIcon" "$INSTDIR\icon.ico"
   WriteRegStr HKCU "${UN}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

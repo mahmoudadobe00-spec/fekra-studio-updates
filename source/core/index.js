@@ -142,6 +142,12 @@ function open({ dir, now = () => new Date() }) {
   let priced = false;
   if (db.prepare('PRAGMA user_version').get().user_version < 4) { db.exec('BEGIN'); prices2026(db); db.exec('PRAGMA user_version=4; COMMIT'); priced = true; }
   if (db.prepare('PRAGMA user_version').get().user_version < 5) db.exec("BEGIN; ALTER TABLE payments ADD COLUMN old INTEGER REFERENCES charges(id); ALTER TABLE services ADD COLUMN extra_hour INTEGER; ALTER TABLE bookings ADD COLUMN extra_hour INTEGER; UPDATE services SET extra_hour=50000 WHERE id IN (3,4,5) AND category='reels' AND unit='piece'; PRAGMA user_version=5; COMMIT"); // المدفوع قبل البرنامج، مربوط ببند الحساب القديم. و extra_hour: السعر شامل ساعة لكل واحد، والساعة الزيادة بكام
+  let cleaned = 0;
+  if (db.prepare('PRAGMA user_version').get().user_version < 6) { // الحذف: اللي عليه شغل قديم بيستخبى بس عشان الحسابات القديمة تفضل سليمة. وإدارة القنوات اتشالت
+    db.exec('BEGIN'); for (const t of ['services', 'plans', 'addons', 'raw_profiles']) db.exec(`ALTER TABLE ${t} ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0`);
+    for (const { id } of db.prepare("SELECT id FROM services WHERE category='channel'").all()) { cleaned++; try { db.prepare('DELETE FROM services WHERE id=?').run(id); } catch { db.prepare('UPDATE services SET deleted=1, active=0 WHERE id=?').run(id); } }
+    db.exec('PRAGMA user_version=6; COMMIT');
+  }
   const cache = new Map();
   const q = (sql) => { if (!cache.has(sql)) cache.set(sql, db.prepare(sql)); return cache.get(sql); };
   const get = (sql, ...a) => q(sql).get(...a);
@@ -164,6 +170,7 @@ function open({ dir, now = () => new Date() }) {
     ins('log', { at, day: dayName(at), type, client_id, project_id, text });
   };
   if (priced) tx(() => log('settings', 'اتسجلت قائمة أسعار 2026'));
+  if (cleaned) tx(() => log('settings', 'خدمات إدارة القنوات اتشالت من قائمة الأسعار'));
   const need = (table, id, label) => get(`SELECT * FROM ${table} WHERE id=?`, int(id, label, { min: 1 })) || fail(`${label} مش موجود`, 'NOT_FOUND');
   const pname = (id) => { const r = get('SELECT p.name p, c.name c FROM projects p JOIN clients c ON c.id=p.client_id WHERE p.id=?', id); return `${r.c} / ${r.p}`; };
   const settings = () => { const o = { ...DEFAULTS }; for (const r of all('SELECT * FROM settings')) o[r.key] = JSON.parse(r.value); return o; };
@@ -332,6 +339,12 @@ function open({ dir, now = () => new Date() }) {
       if (old.price !== v.price) log('settings', `سعر "${v.name}" اتغير من ${old.price == null ? 'غير محدد' : egp(old.price)} لـ ${v.price == null ? 'غير محدد' : egp(v.price)}`);
       else log('settings', v.active === old.active ? `تعديل خدمة "${v.name}"` : `${v.active ? 'تشغيل' : 'إيقاف'} خدمة "${v.name}"`);
       return old.id;
+    }),
+    'price.delete': ({ type, id }) => tx(() => {
+      const [t, label] = ({ service: ['services', 'خدمة'], plan: ['plans', 'باقة'], addon: ['addons', 'إضافة'], profile: ['raw_profiles', 'جودة تصوير'] })[type] || fail('النوع مش معروف'); const x = need(t, id, label); if (x.deleted) return { hidden: true };
+      const rm = (tb, k) => { try { run(`DELETE FROM ${tb} WHERE id=?`, k); return false; } catch (e) { if (!/FOREIGN KEY/i.test(e.message)) throw e; run(`UPDATE ${tb} SET deleted=1, active=0 WHERE id=?`, k); return true; } };
+      if (type === 'service') for (const p of all('SELECT id FROM plans WHERE service_id=? AND deleted=0', x.id)) rm('plans', p.id);
+      const hidden = rm(t, x.id); log('settings', `حذف ${label} "${x.name}" من قائمة الأسعار`); return { hidden };
     }),
     'profile.save': (i) => tx(() => {
       const v = { name: str(i.name, 'اسم نوع التصوير', { req: true, max: 120 }), pct: int(i.pct, 'النسبة', { max: 500 }), active: +(i.active !== false && i.active !== 0) };

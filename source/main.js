@@ -59,8 +59,8 @@ else {
       store.log('settings', `رجوع لنسخة احتياطية: ${path.basename(src)}`); return { safe };
     },
     openReceipt: async ({ name }) => { const e = await shell.openPath(store.call('receipt.path', { name })); if (e) throw new core.AppError('ماقدرتش أفتح ملف الوصل'); },
-    pdf: async ({ name }) => {
-      const file = process.env.FEKRA_DATA ? path.join(process.env.FEKRA_DATA, 'out.pdf') : (await dialog.showSaveDialog(win, { title: 'حفظ كشف الحساب', defaultPath: path.join(app.getPath('documents'), `${String(name).replace(/[\\/:*?"<>|]/g, '-')}.pdf`), filters: [{ name: 'PDF', extensions: ['pdf'] }] })).filePath;
+    pdf: async ({ name, title }) => {
+      const file = process.env.FEKRA_DATA ? path.join(process.env.FEKRA_DATA, 'out.pdf') : (await dialog.showSaveDialog(win, { title: title || 'حفظ كشف الحساب', defaultPath: path.join(app.getPath('documents'), `${String(name).replace(/[\\/:*?"<>|]/g, '-')}.pdf`), filters: [{ name: 'PDF', extensions: ['pdf'] }] })).filePath;
       if (!file) return null; win.setBackgroundColor('#FFFFFF'); // خلفية النافذة بتظهر في هوامش الصفحة
       try { fs.writeFileSync(file, await win.webContents.printToPDF({ pageSize: 'A4', printBackground: true })); } finally { win.setBackgroundColor('#F3F5F9'); }
       if (!process.env.FEKRA_DATA) shell.openPath(file); return { file };

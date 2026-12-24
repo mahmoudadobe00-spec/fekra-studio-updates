@@ -111,7 +111,7 @@ test('الدخول: الأدمن، القفل بعد 5 محاولات، تغيي
   no({ name: u.name, pass: 'secret1' }, 'LOCKED'); a.set(new Date(2026, 11, 23, 10, 0, 31)); const { id } = auth.login({ name: u.name, pass: 'secret1' });
   assert.throws(() => auth.change(id, { old: 'bad', pass: 'newpass' })); assert.throws(() => auth.change(id, { old: 'secret1', pass: '123' }));
   auth.change(id, { old: 'secret1', pass: 'newpass' }); no({ name: u.name, pass: 'secret1' }, 'LOGIN'); auth.login({ name: u.name, pass: 'newpass' });
-  cl(a); a.db.exec('DROP TABLE users; DROP TABLE timers; ALTER TABLE payments DROP COLUMN old; ALTER TABLE services DROP COLUMN extra_hour; ALTER TABLE bookings DROP COLUMN extra_hour; PRAGMA user_version=1'); a.close(); const b = open({ dir: a.dir }); assert.equal(b.auth.dump()[0].hash, require('../core/admin.json').hash); assert.equal(b.call('client.list', {}).length, 1); b.close();
+  cl(a); a.db.exec('DROP TABLE users; DROP TABLE timers; ALTER TABLE services DROP COLUMN deleted; ALTER TABLE plans DROP COLUMN deleted; ALTER TABLE addons DROP COLUMN deleted; ALTER TABLE raw_profiles DROP COLUMN deleted; ALTER TABLE payments DROP COLUMN old; ALTER TABLE services DROP COLUMN extra_hour; ALTER TABLE bookings DROP COLUMN extra_hour; PRAGMA user_version=1'); a.close(); const b = open({ dir: a.dir }); assert.equal(b.auth.dump()[0].hash, require('../core/admin.json').hash); assert.equal(b.call('client.list', {}).length, 1); b.close();
 });
 
 test('فتح وقت: تذكير كل ساعة، قفل بعد 4 ساعات، ومراجعة المدة الفعلية', () => {
@@ -133,10 +133,10 @@ test('فتح وقت: تذكير كل ساعة، قفل بعد 4 ساعات، و�
 
 test('قائمة أسعار 2026، والتحديث مابيغيرش سعر متعدل', () => {
   const a = mk(), c = a.c('catalog.get'), P = (n) => c.services.find((x) => x.name === n)?.price / 100;
-  const want = { 'شرح على الشاشة التفاعلية': 250, 'شرح على الآيباد': 300, 'تصوير ريل من غير منتاج': 500, 'باقة تصوير 10 ريلز': 4000, 'باقة تصوير 30 ريلز': 10000, 'Content Day': 5000, 'منتاج ريلز Basic': 150, 'منتاج ريلز Medium': 300, 'منتاج ريلز Advanced': 600, 'إدارة قناة Basic': 2800, 'إدارة قناة Growth': 5200, 'إدارة قناة Full': 8500, 'إدارة قناة Academy': 12000, 'تصوير خارجي': 6000, 'تصوير RAW - تأجير الاستوديو': 500 };
+  const want = { 'شرح على الشاشة التفاعلية': 250, 'شرح على الآيباد': 300, 'تصوير ريل من غير منتاج': 500, 'باقة تصوير 10 ريلز': 4000, 'باقة تصوير 30 ريلز': 10000, 'Content Day': 5000, 'منتاج ريلز Basic': 150, 'منتاج ريلز Medium': 300, 'منتاج ريلز Advanced': 600, 'تصوير خارجي': 6000, 'تصوير RAW - تأجير الاستوديو': 500 };
   for (const [n, v] of Object.entries(want)) assert.equal(P(n), v, n);
   assert.deepEqual([1, 2].map((s) => c.plans.filter((x) => x.service_id === s).sort((x, y) => x.minutes - y.minutes).map((x) => [x.minutes / 60, x.price / 100])), [[[10, 2300], [20, 4000], [30, 5700], [50, 9000]], [[10, 2800], [20, 5000], [30, 6300], [50, 10000]]]);
-  a.db.exec("DELETE FROM services WHERE id>11; DELETE FROM plans WHERE minutes=3000; UPDATE services SET price=NULL WHERE id IN (2,8); UPDATE services SET price=77700 WHERE id=1; UPDATE services SET name='منتاج فيديو' WHERE id=8; UPDATE plans SET price=NULL; UPDATE plans SET price=12300, name='باقتي' WHERE id=1; ALTER TABLE payments DROP COLUMN old; ALTER TABLE services DROP COLUMN extra_hour; ALTER TABLE bookings DROP COLUMN extra_hour; PRAGMA user_version=3"); a.close();
+  a.db.exec("DELETE FROM services WHERE id>11; DELETE FROM plans WHERE minutes=3000; UPDATE services SET price=NULL WHERE id IN (2,8); UPDATE services SET price=77700 WHERE id=1; UPDATE services SET name='منتاج فيديو' WHERE id=8; UPDATE plans SET price=NULL; UPDATE plans SET price=12300, name='باقتي' WHERE id=1; ALTER TABLE services DROP COLUMN deleted; ALTER TABLE plans DROP COLUMN deleted; ALTER TABLE addons DROP COLUMN deleted; ALTER TABLE raw_profiles DROP COLUMN deleted; ALTER TABLE payments DROP COLUMN old; ALTER TABLE services DROP COLUMN extra_hour; ALTER TABLE bookings DROP COLUMN extra_hour; PRAGMA user_version=3"); a.close();
   const b = open({ dir: a.dir }), d = b.call('catalog.get'); assert.equal(d.services.find((x) => x.id === 1).price, 77700); assert.equal(d.services.find((x) => x.id === 2).price, 30000); assert.deepEqual([d.plans.find((x) => x.id === 1).price, d.plans.find((x) => x.id === 1).name], [12300, 'باقتي']); assert.equal(d.plans.length, 8); b.close();
 });
 
@@ -163,4 +163,18 @@ test('الريل حده ساعة، والساعة الزيادة بـ 500', () =
   const { id } = a.c('booking.save', bk(p, { service_id: 3 })); a.c('service.save', { ...a.c('catalog.get').services.find((s) => s.id === 3), extra_hour: 60000 }); assert.equal(a.c('booking.get', { id }).amount, 120000);
   assert.equal(q(3, '18:00', { id }), 1200); assert.equal(q(3, '18:00'), 1300);
   a.db.prepare('UPDATE bookings SET extra_hour=NULL WHERE id=?').run(id); assert.equal(q(3, '18:00', { id }), 700); assert.equal(q(3, '19:00', { id }), 1900);
+});
+
+test('حذف خدمة وباقة: القديم يفضل سليم، وإدارة القنوات اتشالت', () => {
+  const a = mk(), { project_id: p, id: c } = cl(a), cat = () => a.c('catalog.get'), find = (k, id) => cat()[k].find((x) => x.id === id); assert.equal(cat().services.some((x) => x.category === 'channel'), false);
+  a.c('charge.add', { project_id: p, service_id: 8, qty: 2 }); const due = a.c('client.get', { id: c }).due; assert.deepEqual(a.c('price.delete', { type: 'service', id: 8 }), { hidden: true }); const x = find('services', 8); assert.deepEqual([x.deleted, x.active], [1, 0]); assert.equal(a.c('client.get', { id: c }).due, due);
+  assert.deepEqual(a.c('price.delete', { type: 'service', id: 12 }), { hidden: false }); assert.equal(find('services', 12), undefined);
+  a.c('price.delete', { type: 'service', id: 2 }); assert.equal(cat().plans.filter((y) => y.service_id === 2).length, 0); assert.equal(cat().plans.length, 4);
+  a.c('price.delete', { type: 'addon', id: 2 }); a.c('price.delete', { type: 'profile', id: 3 }); a.c('price.delete', { type: 'plan', id: 1 }); assert.throws(() => a.c('price.delete', { type: 'users', id: 1 })); assert.throws(() => a.c('price.delete', { type: 'service', id: 999 }));
+  assert.ok(a.c('log.list', {}).some((l) => /حذف خدمة/.test(l.text)));
+});
+
+test('ترقية: قناة عليها شغل بتستخبى والحساب يفضل', () => {
+  const a = mk(), { project_id: p, id: c } = cl(a); a.db.exec("INSERT INTO services(id,category,name,unit,price) VALUES(90,'channel','إدارة قناة Basic','month',280000),(91,'channel','إدارة قناة Full','month',850000)"); a.c('charge.add', { project_id: p, service_id: 90, qty: 1 }); const due = a.c('client.get', { id: c }).due; assert.equal(due, 280000);
+  a.db.exec('ALTER TABLE services DROP COLUMN deleted; ALTER TABLE plans DROP COLUMN deleted; ALTER TABLE addons DROP COLUMN deleted; ALTER TABLE raw_profiles DROP COLUMN deleted; PRAGMA user_version=5'); a.close(); const b = open({ dir: a.dir }), l = b.call('catalog.get').services; assert.deepEqual([l.find((x) => x.id === 90).deleted, l.find((x) => x.id === 91)], [1, undefined]); assert.equal(b.call('client.get', { id: c }).due, due); b.close();
 });
