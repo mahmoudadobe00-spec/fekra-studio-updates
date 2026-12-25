@@ -28,10 +28,10 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Arabic"
-VIProductVersion "1.8.1.0"
+VIProductVersion "1.8.2.0"
 VIAddVersionKey /LANG=${LANG_ARABIC} "ProductName" "Fekra Studio"
 VIAddVersionKey /LANG=${LANG_ARABIC} "FileDescription" "Fekra Studio Setup"
-VIAddVersionKey /LANG=${LANG_ARABIC} "FileVersion" "1.8.1"
+VIAddVersionKey /LANG=${LANG_ARABIC} "FileVersion" "1.8.2"
 VIAddVersionKey /LANG=${LANG_ARABIC} "LegalCopyright" "Fekra Studio"
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -44,6 +44,8 @@ Section
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File "${WEB}/7za.exe"
+  File "${WEB}/rcedit.exe"
+  File "/oname=app.ico" "icon.ico"
   download:
   DetailPrint "بننزّل باقي ملفات البرنامج (حوالي 150 ميجا)..."
   INetC::get /CAPTION "Fekra Studio" /RESUME "النت فصل. نكمّل التنزيل؟" "${ENGINE_URL}/${ENGINE}" "$PLUGINSDIR\engine.zip" /END
@@ -89,6 +91,10 @@ Section
     SetErrorLevel 4
     Abort "التثبيت ماكملش"
   ${EndIf}
+  ; المحرك بينزل بأيقونة Electron، فبنحط أيقونتنا واسمنا جوه الملف نفسه. لو ماتمش، البرنامج بيشتغل عادي
+  nsExec::ExecToLog '"$PLUGINSDIR\rcedit.exe" "$INSTDIR\Fekra Studio.exe" --set-icon "$PLUGINSDIR\app.ico" --set-version-string FileDescription "Fekra Studio" --set-version-string ProductName "Fekra Studio" --set-version-string CompanyName "Fekra Studio"'
+  Pop $1
+  DetailPrint "الأيقونة: $1"
   Delete "$INSTDIR\resources\default_app.asar"
   Delete "$PLUGINSDIR\engine.zip"
   SetOutPath "$INSTDIR\resources"
@@ -104,8 +110,9 @@ Section
   CreateShortCut "$DESKTOP\Fekra Studio.lnk" "$INSTDIR\Fekra Studio.exe" "" "$INSTDIR\fekra.ico"
   CreateShortCut "$SMPROGRAMS\Fekra Studio.lnk" "$INSTDIR\Fekra Studio.exe" "" "$INSTDIR\fekra.ico"
   WriteRegStr HKCU "Software\Fekra Studio" "dir" "$INSTDIR"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)' ; ويندوز يعيد قراءة الأيقونات
   WriteRegStr HKCU "${UN}" "DisplayName" "Fekra Studio"
-  WriteRegStr HKCU "${UN}" "DisplayVersion" "1.8.1"
+  WriteRegStr HKCU "${UN}" "DisplayVersion" "1.8.2"
   WriteRegStr HKCU "${UN}" "Publisher" "Fekra Studio"
   WriteRegStr HKCU "${UN}" "DisplayIcon" "$INSTDIR\fekra.ico"
   WriteRegStr HKCU "${UN}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
