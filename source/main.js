@@ -109,6 +109,21 @@ else {
       return { error: 'حصل خطأ والعملية ماتسجلتش. جرب تاني، ولو اتكرر ابعت ملف errors.log.', code: 'INTERNAL' };
     }
   });
+  // الأيقونة باسم ملف جديد (fekra.ico) عشان ويندوز بيفضل عارض القديمة طول ما الاسم هو هو، وبنوجّه لها اختصارات البرنامج بس
+  const APP_ID = 'FekraStudio.App';
+  const winIcon = () => {
+    app.setAppUserModelId(APP_ID); const from = path.join(__dirname, 'build', 'icon.ico'); if (!app.isPackaged) return from;
+    const to = path.join(path.dirname(process.execPath), 'fekra.ico'); let changed = false;
+    try { const b = fs.readFileSync(from); if (!fs.existsSync(to) || !b.equals(fs.readFileSync(to))) { fs.writeFileSync(to, b); changed = true; } } catch { return null; }
+    const ms = path.join(app.getPath('appData'), 'Microsoft'), pins = path.join(ms, 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar'); const links = [path.join(ms, 'Windows', 'Start Menu', 'Programs', 'Fekra Studio.lnk'), path.join(app.getPath('desktop'), 'Fekra Studio.lnk')];
+    try { for (const x of fs.readdirSync(pins)) if (/\.lnk$/i.test(x)) links.push(path.join(pins, x)); } catch {}
+    for (const l of links) try {
+      const o = shell.readShortcutLink(l); if (path.resolve(o.target).toLowerCase() !== process.execPath.toLowerCase() || (o.icon === to && o.appUserModelId === APP_ID)) continue;
+      shell.writeShortcutLink(l, 'update', { target: process.execPath, icon: to, iconIndex: 0, appUserModelId: APP_ID }); changed = true;
+    } catch {}
+    if (changed) try { require('child_process').execFile('ie4uinit.exe', ['-show'], () => {}).on('error', () => {}); } catch {}
+    return to;
+  };
   app.on('second-instance', show); app.on('before-quit', () => { quitting = true; });
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
@@ -117,15 +132,9 @@ else {
     try { store = core.open({ dir: dataDir() }); } catch (e) { dialog.showErrorBox('Fekra Studio', `ماقدرتش أفتح قاعدة البيانات.\n${store ? '' : dataDir()}\n${e.message}`); return app.exit(1); }
     if (process.env.FEKRA_DATA && process.platform === 'linux') safeStorage.setUsePlainTextEncryption(true); // للاختبارات بس
     resume(); doBackup(); setInterval(doBackup, 4 * 3600e3);
-    if (process.platform === 'win32') { // ويندوز بيربط الإشعارات بالـ shortcut اللي في قايمة ابدأ
-      const id = 'FekraStudio.App', link = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Fekra Studio.lnk'); app.setAppUserModelId(id);
-      try { if (app.isPackaged && fs.existsSync(link) && shell.readShortcutLink(link).appUserModelId !== id) shell.writeShortcutLink(link, 'update', { target: process.execPath, appUserModelId: id }); } catch {}
-    }
-    if (process.platform === 'win32' && app.isPackaged) { // التحديث بيوصل من غير ملف التثبيت، فأيقونة سطح المكتب بتتجدد من هنا
-      const from = path.join(__dirname, 'build', 'icon.ico'), to = path.join(path.dirname(process.execPath), 'icon.ico');
-      try { const b = fs.readFileSync(from); if (fs.existsSync(to) && !b.equals(fs.readFileSync(to))) { fs.writeFileSync(to, b); require('child_process').execFile('ie4uinit.exe', ['-show'], () => {}); } } catch {}
-    }
-    win = new BrowserWindow({ width: 1360, height: 860, minWidth: 1040, minHeight: 640, show: false, backgroundColor: '#F2F6F6', title: 'Fekra Studio', icon: path.join(__dirname, 'build', 'icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
+    const ico = process.platform === 'win32' && winIcon();
+    win = new BrowserWindow({ width: 1360, height: 860, minWidth: 1040, minHeight: 640, show: false, backgroundColor: '#F2F6F6', title: 'Fekra Studio', icon: ico || path.join(__dirname, 'build', 'icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
+    if (ico && app.isPackaged) try { win.setAppDetails({ appId: APP_ID, appIconPath: ico, appIconIndex: 0, relaunchCommand: `"${process.execPath}"`, relaunchDisplayName: 'Fekra Studio' }); } catch {} // أيقونة شريط المهام، حتى لو البرنامج متثبت فيه
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); win.webContents.on('will-navigate', (e) => e.preventDefault());
     win.on('close', onClose); win.on('query-session-end', () => { quitting = true; }); win.on('session-end', () => { quitting = true; }); tick(); setInterval(tick, process.env.FEKRA_DATA ? 1000 : 20000);
     win.once('ready-to-show', () => { if (!process.env.FEKRA_DATA) win.maximize(); win.show(); });

@@ -28,10 +28,10 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Arabic"
-VIProductVersion "1.8.0.0"
+VIProductVersion "1.8.1.0"
 VIAddVersionKey /LANG=${LANG_ARABIC} "ProductName" "Fekra Studio"
 VIAddVersionKey /LANG=${LANG_ARABIC} "FileDescription" "Fekra Studio Setup"
-VIAddVersionKey /LANG=${LANG_ARABIC} "FileVersion" "1.8.0"
+VIAddVersionKey /LANG=${LANG_ARABIC} "FileVersion" "1.8.1"
 VIAddVersionKey /LANG=${LANG_ARABIC} "LegalCopyright" "Fekra Studio"
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -98,15 +98,16 @@ Section
 !else
   File /r "${SRC}/*.*"
 !endif
-  File "icon.ico"
+  File "/oname=fekra.ico" "icon.ico"
+  Delete "$INSTDIR\icon.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortCut "$DESKTOP\Fekra Studio.lnk" "$INSTDIR\Fekra Studio.exe" "" "$INSTDIR\icon.ico"
-  CreateShortCut "$SMPROGRAMS\Fekra Studio.lnk" "$INSTDIR\Fekra Studio.exe" "" "$INSTDIR\icon.ico"
+  CreateShortCut "$DESKTOP\Fekra Studio.lnk" "$INSTDIR\Fekra Studio.exe" "" "$INSTDIR\fekra.ico"
+  CreateShortCut "$SMPROGRAMS\Fekra Studio.lnk" "$INSTDIR\Fekra Studio.exe" "" "$INSTDIR\fekra.ico"
   WriteRegStr HKCU "Software\Fekra Studio" "dir" "$INSTDIR"
   WriteRegStr HKCU "${UN}" "DisplayName" "Fekra Studio"
-  WriteRegStr HKCU "${UN}" "DisplayVersion" "1.8.0"
+  WriteRegStr HKCU "${UN}" "DisplayVersion" "1.8.1"
   WriteRegStr HKCU "${UN}" "Publisher" "Fekra Studio"
-  WriteRegStr HKCU "${UN}" "DisplayIcon" "$INSTDIR\icon.ico"
+  WriteRegStr HKCU "${UN}" "DisplayIcon" "$INSTDIR\fekra.ico"
   WriteRegStr HKCU "${UN}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 ; بيانات العملاء في AppData والنسخ في Documents بتفضل زي ما هي
