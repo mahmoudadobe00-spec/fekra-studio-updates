@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, session, Notification, Tray, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, session, Notification, Tray, safeStorage, clipboard } = require('electron');
 const fs = require('node:fs'), path = require('node:path');
 const core = require('./core'), VERSION = require('./package.json').version;
 
@@ -57,6 +57,17 @@ else {
         const rec = path.join(path.dirname(src), 'receipts'); if (fs.existsSync(rec)) for (const f of fs.readdirSync(rec)) { const t = path.join(store.dir, 'receipts', f); if (!fs.existsSync(t)) fs.copyFileSync(path.join(rec, f), t); }
       } finally { store = core.open({ dir: dataDir() }); store.auth.load(users); }
       store.log('settings', `رجوع لنسخة احتياطية: ${path.basename(src)}`); return { safe };
+    },
+    // صورة منسوخة من واتساب أو سكرين شوت، أو ملف منسوخ من ويندوز
+    pasteReceipt: async () => {
+      const items = await clipboard.read(), get = async (t) => { for (const x of items) if (x.types.includes(t)) return x.getType(t); return null; };
+      if (process.platform === 'win32') { // ملف منسوخ: بنقرا الملف الأصلي بدل صورته
+        let f = ''; try { const n = 'electron application/osclipboard;format="FileNameW"'; if (await clipboard.has(n)) for (const x of items) { const t = x.types.find((y) => y.includes('FileNameW')); if (t) f = Buffer.from(await (await x.getType(t)).arrayBuffer()).toString('utf16le').split('\0')[0]; } } catch {}
+        const type = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.pdf': 'application/pdf' }[path.extname(f).toLowerCase()];
+        if (type) try { if (fs.statSync(f).size <= 15 * 1024 * 1024) return { type, bytes: new Uint8Array(fs.readFileSync(f)) }; } catch {}
+      }
+      for (const t of ['image/png', 'image/jpeg', 'image/webp', 'image/bmp', 'image/gif']) { const x = await get(t); if (x) return { type: t, bytes: new Uint8Array(await x.arrayBuffer()) }; }
+      throw new core.AppError('مفيش صورة منسوخة. انسخ صورة الوصل الأول، وبعدين الصقها.');
     },
     openReceipt: async ({ name }) => { const e = await shell.openPath(store.call('receipt.path', { name })); if (e) throw new core.AppError('ماقدرتش أفتح ملف الوصل'); },
     pdf: async ({ name, title }) => {
