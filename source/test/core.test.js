@@ -207,3 +207,15 @@ test('الوقت المفتوح: الخدمة بتتختار وقت الفتح �
   a.c('booking.save', bk(p, { service_id: 7, profile_id: 1, qty: 0, date: '2026-12-23', from: '10:30', to: '11:30' })); assert.deepEqual(a.c('timer.hint', { project_id: p }), { service_id: 7, booking: true });
   a.no('timer.start', { project_id: p, service_id: 9999 }, 'NOT_FOUND'); assert.equal(a.c('timer.list').length, 0); a.close();
 });
+
+test('التذكيرات: التنبيه والتأكيد والترحيل والإلغاء', () => {
+  const a = mk(), { id: c } = cl(a), at = (h, m = 0, d = 23) => a.set(new Date(2026, 11, d, h, m, 0)); const S = (x = {}) => a.c('rem.save', { title: 'أكلم العميل', client_id: c, date: '2026-12-23', time: '12:00', ...x }).id;
+  a.no('rem.save', { title: '', date: '2026-12-23', time: '12:00' }, 'INVALID'); a.no('rem.save', { title: 'x', date: '2026-12-23', time: '09:00' }, 'INVALID'); a.no('rem.save', { title: 'x', date: '2026-12-23', time: '' }, 'INVALID');
+  const id = S(); assert.equal(a.tick().length, 0); assert.equal(a.c('rem.due').length, 0); assert.equal(a.c('rem.next').id, id); assert.equal(a.c('home.get').reminders.length, 1);
+  at(12); let e = a.tick(); assert.equal(e.length, 1); assert.ok(e[0].reminder); assert.equal(a.tick().length, 0); assert.equal(a.c('rem.due').length, 1); at(12, 10); assert.ok(a.tick()[0].again); for (let i = 0; i < 9; i++) { at(13 + i); a.tick(); } assert.equal(a.c('rem.due')[0].alerts, 6);
+  at(12, 30); a.c('rem.move', { id, minutes: 60 }); assert.equal(a.c('rem.next').at, '2026-12-23 13:30:00'); assert.equal(a.c('rem.due').length, 0); at(13, 30); assert.equal(a.tick().length, 1);
+  a.no('rem.move', { id, date: '2026-12-23', time: '10:00' }, 'INVALID'); a.c('rem.move', { id, date: '2026-12-24', time: '10:00' }); at(9, 0, 24); assert.equal(a.tick().length, 0); at(11, 0, 24); assert.equal(a.tick().length, 1);
+  a.c('rem.save', { id, title: 'أكلم العميل تاني', client_id: null, date: '2026-12-24', time: '10:00' }); a.c('rem.status', { id, status: 'done' }); assert.equal(a.c('rem.due').length, 0); assert.equal(a.c('rem.list').length, 1);
+  const k = S({ date: '2026-12-25' }); a.c('rem.status', { id: k, status: 'cancelled' }); a.no('rem.status', { id: k, status: 'zz' }, 'INVALID'); assert.equal(a.c('rem.list').length, 1); assert.equal(a.c('rem.next'), null); at(13, 0, 25); assert.equal(a.tick().length, 0);
+  assert.ok(a.c('log.list', { type: 'reminder' }).length >= 6); a.close();
+});

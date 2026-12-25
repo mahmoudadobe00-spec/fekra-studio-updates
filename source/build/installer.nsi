@@ -28,10 +28,10 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Arabic"
-VIProductVersion "1.8.3.0"
+VIProductVersion "1.9.0.0"
 VIAddVersionKey /LANG=${LANG_ARABIC} "ProductName" "Fekra Studio"
 VIAddVersionKey /LANG=${LANG_ARABIC} "FileDescription" "Fekra Studio Setup"
-VIAddVersionKey /LANG=${LANG_ARABIC} "FileVersion" "1.8.3"
+VIAddVersionKey /LANG=${LANG_ARABIC} "FileVersion" "1.9.0"
 VIAddVersionKey /LANG=${LANG_ARABIC} "LegalCopyright" "Fekra Studio"
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -112,7 +112,7 @@ Section
   WriteRegStr HKCU "Software\Fekra Studio" "dir" "$INSTDIR"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)' ; ويندوز يعيد قراءة الأيقونات
   WriteRegStr HKCU "${UN}" "DisplayName" "Fekra Studio"
-  WriteRegStr HKCU "${UN}" "DisplayVersion" "1.8.3"
+  WriteRegStr HKCU "${UN}" "DisplayVersion" "1.9.0"
   WriteRegStr HKCU "${UN}" "Publisher" "Fekra Studio"
   WriteRegStr HKCU "${UN}" "DisplayIcon" "$INSTDIR\fekra.ico"
   WriteRegStr HKCU "${UN}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

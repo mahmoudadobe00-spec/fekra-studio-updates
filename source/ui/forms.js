@@ -1,4 +1,4 @@
-import { ico, ava, chips, step, MIC, $, $$, h, raw, set, call, toast, today, egp, hrs, t12, dstr, money, whole, parse, METHOD, CAT, UNIT, PST, opts, ask, form, val, F, I, add, hm, mins, DAYS, D } from './lib.js';
+import { ico, ava, chips, step, MIC, $, $$, h, raw, set, call, toast, today, egp, hrs, t12, dstr, money, whole, parse, METHOD, CAT, UNIT, PST, opts, ask, form, val, F, I, add, hm, mins, DAYS, D, iso } from './lib.js';
 import { svcPick, bindPick, picker, card } from './pick.js';
 export const st = { settings: null, catalog: null, timers: [], refresh: () => {}, go: () => {} };
 const done = (m) => { toast(m); st.refresh(); };
@@ -30,7 +30,7 @@ export async function bookingForm(b = {}) {
   const S = { client: b.client_id || null, projects: [], subs: [] }; const label = (c) => `${c.name}${c.phone ? ` - ${c.phone}` : ''}`;
   const services = bookable(cat, b.service_id);
   const cur = clients.find((c) => c.id === S.client); const start = b.start_at ? b.start_at.slice(11, 16) : b.from || '16:00', end = b.end_at ? b.end_at.slice(11, 16) : b.to || plus(start, 120); const tm = b.timer; let picked = !tm?.auto;
-  form({ title: tm ? 'راجع الوقت وسجّله' : b.id ? 'تعديل الحجز' : 'حجز جديد', save: tm ? 'تسجيل الوقت' : b.id ? 'حفظ التعديل' : 'تأكيد الحجز', extra: tm ? h`<button class="btn red" type="button" data-timerdrop>ماتسجلوش</button>` : '',
+  form({ title: tm ? 'راجع الوقت وسجّله' : b.id ? 'تعديل الحجز' : 'حجز جديد', save: tm ? 'تسجيل الوقت' : b.id ? 'حفظ التعديل' : 'تأكيد الحجز', extra: tm ? h`<button class="btn red" type="button" data-timerdrop>ماتسجلوش</button>` : b.slot ? h`<button class="btn" type="button" data-asrem>تذكير بدل حجز</button>` : '',
     body: h`${tm ? h`<div class="f tmq"><p><b>${tm.auto ? 'الوقت اتقفل لوحده بعد 4 ساعات.' : `الوقت الفعلي ${hrs(tm.minutes)}`}</b><br><span class="mute">بدأ ${dstr(tm.start_at)} ${t12(tm.start_at)}${tm.auto ? '' : `، وخلص ${t12(tm.end_at)}`}. ${tm.auto ? 'قضى قد إيه فعلا؟' : 'اختار المدة اللي تتسجل:'}</span></p><div class="row">${tm.opts.map((x) => h`<button class="btn" type="button" data-dur="${x}" aria-pressed="${String(!tm.auto && x === tm.pick)}">${hrs(x)}</button>`)}</div></div>` : ''}${b.id ? h`<p class="f mute">${b.client} / ${b.project}</p>` : h`${F('العميل', h`<div class="row"><input name="client" list="cl" value="${cur ? label(cur) : ''}" placeholder="اكتب اسم أو رقم العميل" autocomplete="off"><button class="btn ico" type="button" data-newc aria-label="عميل جديد" title="عميل جديد"></button></div><datalist id="cl">${clients.map((c) => h`<option value="${label(c)}">`)}</datalist>`, 'h')}
       ${F('المشروع', h`<div class="row"><select name="project_id"><option value="">اختار العميل الأول</option></select><button class="btn ico" type="button" data-newp disabled aria-label="مشروع جديد" title="مشروع جديد"></button></div>`, 'h')}`}
       ${svcPick('الخدمة', 'service_id', services, b.service_id ? String(b.service_id) : undefined, cat)}
@@ -81,6 +81,7 @@ export async function bookingForm(b = {}) {
       };
       const mark = () => { picked = true; $$('.tmq [data-dur]', f).forEach((x) => x.setAttribute('aria-pressed', String(+x.dataset.dur === dur))); };
       f.onclick = (e) => {
+        if (e.target.closest('[data-asrem]')) { remForm({ date: b.date, time: b.from }).catch(m.error); return; }
         if (e.target.closest('[data-timerdrop]')) ask('الوقت ده هيتشال ومش هيتحسب على العميل.', 'ماتسجلوش', { red: true }).then(async (y) => { if (y) { await call('timer.drop', { id: tm.id }); m.close(); done('الوقت اتشال من غير تسجيل'); } }).catch(m.error);
         const d = e.target.closest('[data-dur]'); if (d) { free = false; dur = +d.dataset.dur; times(val(f, 'from'), hm(mins(val(f, 'from')) + dur)); mark(); quote(); } const dd = e.target.closest('[data-day]'); if (dd) { f.elements.date.value = add(today(), +dd.dataset.day); dayN(); quote(); }
         if (e.target.closest('[data-newc]')) clientForm({}, (r) => bookingForm({ ...b, client_id: r.id, project_id: r.project_id })); if (e.target.closest('[data-newp]')) projectForm({ client_id: S.client }, (r) => bookingForm({ ...b, client_id: S.client, project_id: r.id }));
@@ -229,3 +230,30 @@ export const serviceForm = (s = {}) => form({ title: s.id ? 'تعديل خدمة
 export const planForm = (p = {}) => form({ title: p.id ? 'تعديل باقة' : 'باقة جديدة', save: 'حفظ الباقة', body: h`${F('اسم الباقة', I('name', p.name))}${F('الخدمة', h`<select name="service_id">${opts(st.catalog.services.filter((s) => !s.deleted && s.unit === 'hour' && s.category !== 'raw').map((s) => [s.id, s.name]), p.service_id)}</select>`)}${F('عدد الساعات', I('hours', p.minutes ? p.minutes / 60 : '', 'inputmode="decimal"'), 'h')}${F('السعر (ج)', I('price', price(p.price), 'inputmode="decimal"'), 'h')}`, submit: async (f) => { await call('plan.save', { id: p.id, active: p.active ?? 1, name: val(f, 'name'), service_id: +val(f, 'service_id'), minutes: Math.round((parse(val(f, 'hours')) || 0) * 60), price: money(val(f, 'price'), 'السعر') }); done('اتحفظت الباقة'); } });
 export const addonForm = (a = {}) => form({ title: a.id ? 'تعديل إضافة' : 'إضافة تصوير جديدة', save: 'حفظ الإضافة', body: h`${F('الاسم', I('name', a.name))}${F('السعر (ج)', I('price', price(a.price), 'inputmode="decimal"'), 't')}${F('لكل كام', I('per', a.per || 1, 'inputmode="numeric"'), 't')}${F('الوحدة (زي: لقطة)', I('unit', a.unit), 't')}<p class="f small mute">سيب الوحدة فاضية لو الإضافة بمبلغ ثابت على الحجز كله.</p>`, submit: async (f) => { await call('addon.save', { id: a.id, active: a.active ?? 1, name: val(f, 'name'), price: money(val(f, 'price'), 'السعر'), per: whole(val(f, 'per')) || 1, unit: val(f, 'unit') }); done('اتحفظت الإضافة'); } });
 export const profileForm = (p = {}) => form({ title: p.id ? 'تعديل جودة تصوير' : 'جودة تصوير جديدة', save: 'حفظ', body: h`${F('الاسم', I('name', p.name))}${F('سعر الفيديو كنسبة من قيمة الحجز (%)', I('pct', p.pct, 'inputmode="numeric"'))}`, submit: async (f) => { await call('profile.save', { id: p.id, active: p.active ?? 1, name: val(f, 'name'), pct: whole(val(f, 'pct'), 'النسبة') }); done('اتحفظ'); } });
+
+// ---------- التذكيرات ----------
+const soon = () => { const d = new Date(Date.now() + 36e5); d.setMinutes(d.getMinutes() < 30 ? 0 : 30, 0, 0); return d; };
+const remTime = (d, t) => h`${F('اليوم', I('date', d, 'type="date"'), 'h')}${F('الساعة', I('time', t, 'type="time"'), 'h')}`;
+export async function remForm(r = {}) {
+  const l = await call('client.list'); const n = soon(), pad = (x) => String(x).padStart(2, '0'); const d = r.at?.slice(0, 10) || r.date || iso(n), t = r.at?.slice(11, 16) || r.time || `${pad(n.getHours())}:${pad(n.getMinutes())}`;
+  form({ title: r.id ? 'تعديل التذكير' : 'تذكير جديد', save: r.id ? 'حفظ التعديل' : 'حفظ التذكير',
+    body: h`${F('أفكرك بإيه؟', I('title', r.title, 'placeholder="مثلا: أكلم العميل أأكد ميعاد التصوير"'))}${remTime(d, t)}${F('العميل (اختياري)', h`<select name="client_id"><option value="">من غير عميل</option>${l.map((c) => h`<option value="${c.id}" ${raw(c.id === r.client_id ? 'selected' : '')}>${c.name}</option>`)}</select>`)}${F('ملاحظة', I('note', r.note))}`,
+    async submit(f) { const v = Object.fromEntries(new FormData(f)); await call('rem.save', { ...v, client_id: +v.client_id || null, id: r.id }); done(r.id ? 'اتحفظ التعديل' : `هفكرك ${v.date === today() ? 'النهاردة' : dstr(v.date)} ${t12(v.time)}`); } });
+}
+// نفس النافذة لما الميعاد ييجي أو لما تدوس على التذكير: تأكيد أو ترحيل أو إلغاء
+export function remView(r, due) {
+  const late = r.status === 'open' && D(r.at) <= new Date(); const tom = add(today(), 1);
+  form({ title: due ? 'جه ميعاد التذكير' : r.status === 'done' ? 'تذكير اتأكد' : 'تذكير', save: 'تأكيد', extra: h`<button class="btn" type="button" data-move aria-expanded="false">ترحيل</button><button class="btn red" type="button" data-cancel>إلغاء التذكير</button>`,
+    body: h`<div class="f remq"><span class="li">${ico('bell')}</span><div><b>${r.title}</b><div class="mute">${dstr(r.at)} ${t12(r.at)}${late && !due ? '، فات ميعاده' : ''}</div>${r.client ? h`<div>${r.client}</div>` : ''}${r.note ? h`<p>${r.note}</p>` : ''}</div><button class="btn sm" type="button" data-edit>تعديل</button></div>
+      <div class="f" data-mv hidden><span>أفكرك تاني إمتى؟</span><div class="row">${[[10, 'بعد 10 دقايق'], [30, 'بعد نص ساعة'], [60, 'بعد ساعة'], [180, 'بعد 3 ساعات']].map(([m, t]) => h`<button class="btn" type="button" data-in="${m}">${t}</button>`)}<button class="btn" type="button" data-tom>بكرة ${t12(r.at)}</button></div><div class="mvat">${remTime(tom, r.at.slice(11, 16))}<button class="btn" type="button" data-at>رحّل للميعاد ده</button></div></div>`,
+    init(f, m) {
+      $('.ft [data-x]', f).remove(); const run = (fn, t) => async () => { try { const x = await fn(); m.close(); done(typeof t === 'function' ? t(x) : t); } catch (e) { m.error(e); } }; const to = (x) => `اترحّل لـ ${x.at.slice(0, 10) === today() ? 'النهاردة' : dstr(x.at)} ${t12(x.at)}`; const move = (a) => run(() => call('rem.move', { id: r.id, ...a() }), to);
+      $('[data-move]', f).onclick = (e) => { const p = $('[data-mv]', f); p.hidden = !p.hidden; e.currentTarget.setAttribute('aria-expanded', String(!p.hidden)); if (!p.hidden) p.scrollIntoView({ block: 'nearest' }); };
+      $$('[data-in]', f).forEach((b) => (b.onclick = move(() => ({ minutes: +b.dataset.in })))); $('[data-tom]', f).onclick = move(() => ({ date: tom, time: r.at.slice(11, 16) })); $('[data-at]', f).onclick = move(() => ({ date: val(f, 'date'), time: val(f, 'time') }));
+      $('.mvat', f).onkeydown = (e) => { if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); $('[data-at]', f).click(); } };
+      $('[data-cancel]', f).onclick = run(() => call('rem.status', { id: r.id, status: 'cancelled' }), 'اتلغى التذكير'); $('[data-edit]', f).onclick = () => remForm(r).catch(m.error);
+      if (r.status === 'done') { $('[type=submit]', f).remove(); $('[data-cancel]', f).remove(); }
+      setTimeout(() => { const t = $('.hd span', f); if (t) { t.tabIndex = -1; t.focus(); } }); // عشان Enter وانت بتكتب مايأكدش التذكير بالغلط
+    },
+    async submit() { await call('rem.status', { id: r.id, status: 'done' }); done('اتأكد التذكير'); } });
+}

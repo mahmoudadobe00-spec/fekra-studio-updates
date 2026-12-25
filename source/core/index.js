@@ -171,6 +171,7 @@ function open({ dir, now = () => new Date() }) {
     db.exec('PRAGMA user_version=8; COMMIT');
   }
   if (db.prepare('PRAGMA user_version').get().user_version < 9) db.exec('BEGIN; ALTER TABLE timers ADD COLUMN service_id INTEGER REFERENCES services(id); PRAGMA user_version=9; COMMIT'); // الوقت المفتوح بيفتكر الخدمة
+  if (db.prepare('PRAGMA user_version').get().user_version < 10) db.exec("BEGIN; CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', client_id INTEGER REFERENCES clients(id), at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', alerts INTEGER NOT NULL DEFAULT 0, alert_at TEXT, created_at TEXT NOT NULL); PRAGMA user_version=10; COMMIT"); // التذكيرات
   const cache = new Map();
   const q = (sql) => { if (!cache.has(sql)) cache.set(sql, db.prepare(sql)); return cache.get(sql); };
   const get = (sql, ...a) => q(sql).get(...a);
@@ -313,14 +314,18 @@ function open({ dir, now = () => new Date() }) {
   const nearBooking = (pid, at) => { const z = toDate(at); z.setHours(z.getHours() + 1); return get("SELECT id, service_id FROM bookings WHERE project_id=? AND status='booked' AND start_at<=? AND end_at>? ORDER BY start_at", pid, stamp(z), at); };
   const TSEL = 'SELECT t.*, p.name project, p.client_id, c.name client, s.name service FROM timers t LEFT JOIN services s ON s.id=t.service_id JOIN projects p ON p.id=t.project_id JOIN clients c ON c.id=p.client_id';
   const elapsed = (a, z) => Math.max(0, Math.floor((toDate(z) - toDate(a)) / 60000));
-  const tick = () => tx(() => all(`${TSEL} WHERE t.status='open'`).flatMap((t) => {
+  // التذكير بينبّه في ميعاده، ولو محدش رد بيعيد كل 10 دقايق لحد 6 مرات. بعدها بيفضل ظاهر في صفحة اليوم
+  const REM_AGAIN = 10, REM_MAX = 6, RSEL = 'SELECT r.*, c.name client FROM reminders r LEFT JOIN clients c ON c.id=r.client_id', remWhen = (at) => `${dayName(at)} ${at.slice(0, 10)} ${t12(at)}`;
+  const remTick = () => all(`${RSEL} WHERE r.status='open' AND r.at<=? AND r.alerts<? ORDER BY r.at`, ts(), REM_MAX).filter((r) => !r.alert_at || r.alert_at > ts() || elapsed(r.alert_at, ts()) >= REM_AGAIN).map((r) => { upd('reminders', r.id, { alerts: r.alerts + 1, alert_at: ts() }); return { reminder: true, id: r.id, title: r.title, client: r.client, at: r.at, again: r.alerts > 0 }; });
+  const remAt = (d, t) => { const at = `${date(d, 'يوم التذكير')} ${time(t, 'ساعة التذكير')}:00`; if (at <= ts()) fail('الميعاد ده فات. اختار وقت لسه جاي.'); return at; };
+  const tick = () => tx(() => [...remTick(), ...all(`${TSEL} WHERE t.status='open'`).flatMap((t) => {
     const m = elapsed(t.start_at, ts());
     if (m >= TIMER_MAX) {
       const d = toDate(t.start_at); d.setMinutes(d.getMinutes() + TIMER_MAX); upd('timers', t.id, { status: 'review', auto: 1, end_at: stamp(d) });
       log('booking', `الوقت المفتوح اتقفل لوحده بعد ${hrs(TIMER_MAX)}، ومستني مراجعة المدة`, { project_id: t.project_id }); return [{ id: t.id, client: t.client, auto: true, hours: TIMER_MAX / 60 }];
     }
     const hours = Math.floor(m / 60); if (hours <= t.reminded) return []; upd('timers', t.id, { reminded: hours }); return [{ id: t.id, client: t.client, auto: false, hours }];
-  }));
+  })]);
 
   const api = {
     'timer.list': () => all(`${TSEL} WHERE t.status IN ('open','review') ORDER BY t.id`).map((t) => ({ ...t, minutes: elapsed(t.start_at, t.end_at || ts()) })),
@@ -646,11 +651,25 @@ function open({ dir, now = () => new Date() }) {
       if (i.id) { const t = need('tasks', i.id, 'التسليم'); upd('tasks', t.id, v); log('task', t.status !== v.status ? `"${v.title}" بقى: ${T_STATUS[v.status]}` : `تعديل تسليم "${v.title}"${v.due_date ? ` (ميعاده ${v.due_date})` : ''}`, { project_id: t.project_id }); return { id: t.id }; }
       const p = need('projects', i.project_id, 'المشروع'); const id = ins('tasks', { ...v, project_id: p.id, created_at: ts() }); log('task', `تسليم جديد "${v.title}"`, { project_id: p.id }); return { id };
     }),
+    // ---------- التذكيرات ----------
+    'rem.list': (f) => { const [a, z] = rangeOf(f); return all(`${RSEL} WHERE r.status<>'cancelled' AND r.at>=? AND r.at<? ORDER BY r.at`, a, z); },
+    'rem.due': () => all(`${RSEL} WHERE r.status='open' AND r.alerts>0 AND r.at<=? ORDER BY r.at`, ts()),
+    'rem.next': () => get(`${RSEL} WHERE r.status='open' ORDER BY r.at LIMIT 1`) || null,
+    'rem.save': (i) => tx(() => {
+      const v = { title: str(i.title, 'التذكير بإيه', { req: true, max: 160 }), note: str(i.note, 'ملاحظة'), client_id: i.client_id ? need('clients', i.client_id, 'العميل').id : null };
+      if (i.id) { const r = need('reminders', i.id, 'التذكير'); if (`${i.date} ${i.time}:00` !== r.at) Object.assign(v, { at: remAt(i.date, i.time), status: 'open', alerts: 0, alert_at: null }); upd('reminders', r.id, v); log('reminder', `تعديل تذكير "${v.title}"، ميعاده ${remWhen(v.at || r.at)}`, { client_id: v.client_id }); return { id: r.id }; }
+      v.at = remAt(i.date, i.time); const id = ins('reminders', { ...v, created_at: ts() }); log('reminder', `تذكير جديد "${v.title}"، ميعاده ${remWhen(v.at)}`, { client_id: v.client_id }); return { id };
+    }),
+    'rem.status': ({ id, status }) => tx(() => { const r = need('reminders', id, 'التذكير'); oneOf(status, ['done', 'cancelled'], 'الحالة'); if (r.status === status) return { id: r.id }; upd('reminders', r.id, { status }); log('reminder', status === 'done' ? `تأكيد تذكير "${r.title}"` : `إلغاء تذكير "${r.title}"`, { client_id: r.client_id }); return { id: r.id }; }),
+    'rem.move': (i) => tx(() => {
+      const r = need('reminders', i.id, 'التذكير'); let at; if (i.minutes) { const d = now(); d.setSeconds(0, 0); at = stamp(new Date(d.getTime() + int(i.minutes, 'المدة', { min: 1, max: 60 * 24 * 365 }) * 60000)); } else at = remAt(i.date, i.time);
+      upd('reminders', r.id, { at, status: 'open', alerts: 0, alert_at: null }); log('reminder', `ترحيل تذكير "${r.title}" من ${remWhen(r.at)} لـ ${remWhen(at)}`, { client_id: r.client_id }); return { id: r.id, at };
+    }),
     // الرئيسية من غير أي أرقام مالية، زي ما اتطلب
     'home.get': () => {
       const d = today(), n = ts(), t = addDays(d, 1); const strip = ({ amount, unit_price, ...b }) => b;
       const st = settings();
-      return { today: d, now: n, day: dayName(d), bookings: all(`${BSEL} WHERE b.end_at>? AND b.start_at<? AND b.status<>'cancelled' ORDER BY b.start_at`, d, t).map(strip), tomorrow: all(`${BSEL} WHERE b.start_at>=? AND b.start_at<? AND b.status<>'cancelled' ORDER BY b.start_at`, t, addDays(d, 2)).map(strip), open_past: all(`${BSEL} WHERE b.end_at<? AND b.status='booked' ORDER BY b.start_at`, n).map(strip), tasks: api['task.list']().filter((x) => x.due_date && x.due_date <= addDays(d, 3)), undated: get("SELECT COUNT(*) n FROM tasks WHERE status<>'delivered' AND due_date IS NULL").n, low: all("SELECT s.*, c.name client, c.id client_id FROM subs s JOIN projects p ON p.id=s.project_id JOIN clients c ON c.id=p.client_id WHERE s.status='active'").map((s) => ({ ...subInfo(s), client: s.client, client_id: s.client_id })).filter((s) => s.left <= st.low_minutes).map((s) => ({ id: s.id, name: s.name, client: s.client, client_id: s.client_id, left: s.left })), missing: get('SELECT (SELECT COUNT(*) FROM services WHERE active=1 AND price IS NULL)+(SELECT COUNT(*) FROM plans WHERE active=1 AND price IS NULL) n').n };
+      return { today: d, now: n, day: dayName(d), reminders: all(`${RSEL} WHERE r.status='open' AND r.at<? ORDER BY r.at`, addDays(d, 2)), bookings: all(`${BSEL} WHERE b.end_at>? AND b.start_at<? AND b.status<>'cancelled' ORDER BY b.start_at`, d, t).map(strip), tomorrow: all(`${BSEL} WHERE b.start_at>=? AND b.start_at<? AND b.status<>'cancelled' ORDER BY b.start_at`, t, addDays(d, 2)).map(strip), open_past: all(`${BSEL} WHERE b.end_at<? AND b.status='booked' ORDER BY b.start_at`, n).map(strip), tasks: api['task.list']().filter((x) => x.due_date && x.due_date <= addDays(d, 3)), undated: get("SELECT COUNT(*) n FROM tasks WHERE status<>'delivered' AND due_date IS NULL").n, low: all("SELECT s.*, c.name client, c.id client_id FROM subs s JOIN projects p ON p.id=s.project_id JOIN clients c ON c.id=p.client_id WHERE s.status='active'").map((s) => ({ ...subInfo(s), client: s.client, client_id: s.client_id })).filter((s) => s.left <= st.low_minutes).map((s) => ({ id: s.id, name: s.name, client: s.client, client_id: s.client_id, left: s.left })), missing: get('SELECT (SELECT COUNT(*) FROM services WHERE active=1 AND price IS NULL)+(SELECT COUNT(*) FROM plans WHERE active=1 AND price IS NULL) n').n };
     },
     'log.list': ({ from, to, type = '', q: text = '', limit = 500 } = {}) => { const [a, z] = rangeOf({ from, to }); const s = `%${str(text, 'البحث')}%`; return all("SELECT l.*, c.name client, p.name project FROM log l LEFT JOIN clients c ON c.id=l.client_id LEFT JOIN projects p ON p.id=l.project_id WHERE l.at>=? AND l.at<? AND (?='' OR l.type=?) AND (l.text LIKE ? OR c.name LIKE ? OR p.name LIKE ?) ORDER BY l.id DESC LIMIT ?", a, z, type, type, s, s, s, limit); },
     'search': ({ q: text }) => { const s = str(text, 'البحث').toLowerCase(); if (!s) return []; return api['client.list']({ q: s }).slice(0, 8).map((c) => ({ id: c.id, name: c.name, phone: c.phone, kind: c.kind, projects: all('SELECT id,name FROM projects WHERE client_id=? ORDER BY id DESC', c.id) })); },

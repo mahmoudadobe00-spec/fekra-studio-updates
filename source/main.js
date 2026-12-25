@@ -24,16 +24,16 @@ else {
     if (!store) return;
     try {
       for (const x of store.tick()) {
-        const n = new Notification({ title: x.auto ? `الوقت المفتوح لـ ${x.client} اتقفل` : `الوقت لسه مفتوح لـ ${x.client}`, body: x.auto ? 'عدّى 4 ساعات من غير قفل. افتح البرنامج وراجع المدة الفعلية.' : `عدّى ${hoursAr(x.hours)}. لو التصوير خلص، افتح البرنامج واقفل الوقت.`, icon, timeoutType: 'never' });
+        const n = new Notification(x.reminder ? { title: x.again ? `لسه مستني ردك: ${x.title}` : `تذكير: ${x.title}`, body: `${x.client ? `${x.client}. ` : ''}افتح البرنامج واختار تأكيد أو ترحيل أو إلغاء.`, icon, timeoutType: 'never' } : { title: x.auto ? `الوقت المفتوح لـ ${x.client} اتقفل` : `الوقت لسه مفتوح لـ ${x.client}`, body: x.auto ? 'عدّى 4 ساعات من غير قفل. افتح البرنامج وراجع المدة الفعلية.' : `عدّى ${hoursAr(x.hours)}. لو التصوير خلص، افتح البرنامج واقفل الوقت.`, icon, timeoutType: 'never' });
         notes.add(n); n.on('click', () => { show(); notes.delete(n); }); n.on('close', () => notes.delete(n)); n.show(); if (win && !win.isFocused()) win.flashFrame(true);
       }
     } catch (e) { try { fs.appendFileSync(path.join(app.getPath('userData'), 'errors.log'), `${new Date().toISOString()} tick ${e.stack}\n`); } catch {} }
   };
   const onClose = (e) => {
-    if (quitting || !store) return; const t = store.call('timer.list').find((x) => x.status === 'open'); if (!t) return; e.preventDefault();
-    const r = dialog.showMessageBoxSync(win, { type: 'question', title: 'Fekra Studio', message: `في وقت مفتوح لـ ${t.client}`, detail: 'لو البرنامج فضل شغال في الخلفية هيفكرك كل ساعة. لو قفلته، الوقت هيفضل محسوب بس من غير تذكير.', buttons: ['خليه في الخلفية', 'اقفل البرنامج', 'رجوع'], defaultId: 0, cancelId: 2, noLink: true });
+    if (quitting || !store) return; const t = store.call('timer.list').find((x) => x.status === 'open'), nr = store.call('rem.next'), rem = nr && new Date(nr.at.replace(' ', 'T')) - Date.now() < 864e5 ? nr : null; if (!t && !rem) return; e.preventDefault();
+    const r = dialog.showMessageBoxSync(win, { type: 'question', title: 'Fekra Studio', message: t ? `في وقت مفتوح لـ ${t.client}` : `عندك تذكير: ${rem.title}`, detail: t ? `لو البرنامج فضل شغال في الخلفية هيفكرك كل ساعة. لو قفلته، الوقت هيفضل محسوب بس من غير تذكير.${rem ? `\nوكمان عندك تذكير: ${rem.title}` : ''}` : 'البرنامج لازم يفضل شغال في الخلفية عشان ينبّهك في الميعاد. لو قفلته، التذكير هيظهرلك أول ما تفتحه تاني.', buttons: ['خليه في الخلفية', 'اقفل البرنامج', 'رجوع'], defaultId: 0, cancelId: 2, noLink: true });
     if (r === 1) { quitting = true; app.quit(); }
-    if (r === 0) { win.hide(); tray = new Tray(process.platform === 'win32' ? path.join(__dirname, 'build', 'icon.ico') : icon); tray.setToolTip(`Fekra Studio: وقت مفتوح لـ ${t.client}`); tray.on('click', show); tray.setContextMenu(Menu.buildFromTemplate([{ label: 'افتح البرنامج', click: show }, { label: 'اقفل البرنامج', click: () => { quitting = true; app.quit(); } }])); }
+    if (r === 0) { win.hide(); tray = new Tray(process.platform === 'win32' ? path.join(__dirname, 'build', 'icon.ico') : icon); tray.setToolTip(t ? `Fekra Studio: وقت مفتوح لـ ${t.client}` : `Fekra Studio: ${rem.title}`.slice(0, 120)); tray.on('click', show); tray.setContextMenu(Menu.buildFromTemplate([{ label: 'افتح البرنامج', click: show }, { label: 'اقفل البرنامج', click: () => { quitting = true; app.quit(); } }])); }
   };
   const up = require('./update')({ version: VERSION, AppError: core.AppError, log: (t) => { try { fs.appendFileSync(path.join(app.getPath('userData'), 'errors.log'), `${new Date().toISOString()} ${t}\n`); } catch {} } });
   const native = {
