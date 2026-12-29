@@ -172,6 +172,7 @@ function open({ dir, now = () => new Date() }) {
   }
   if (db.prepare('PRAGMA user_version').get().user_version < 9) db.exec('BEGIN; ALTER TABLE timers ADD COLUMN service_id INTEGER REFERENCES services(id); PRAGMA user_version=9; COMMIT'); // الوقت المفتوح بيفتكر الخدمة
   if (db.prepare('PRAGMA user_version').get().user_version < 10) db.exec("BEGIN; CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', client_id INTEGER REFERENCES clients(id), at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', alerts INTEGER NOT NULL DEFAULT 0, alert_at TEXT, created_at TEXT NOT NULL); PRAGMA user_version=10; COMMIT"); // التذكيرات
+  if (db.prepare('PRAGMA user_version').get().user_version < 11) db.exec("BEGIN; CREATE TABLE monthly(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL, months INTEGER NOT NULL, price INTEGER NOT NULL, start_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL); CREATE TABLE monthly_items(id INTEGER PRIMARY KEY, monthly_id INTEGER NOT NULL REFERENCES monthly(id), title TEXT NOT NULL, qty INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0); ALTER TABLE charges ADD COLUMN monthly_id INTEGER REFERENCES monthly(id); ALTER TABLE payments ADD COLUMN monthly_id INTEGER REFERENCES monthly(id); PRAGMA user_version=11; COMMIT"); // الباقات الشهرية: سعر ثابت لكل شهر، ومحتويات بيتسجل اللي خلص منها
   const cache = new Map();
   const q = (sql) => { if (!cache.has(sql)) cache.set(sql, db.prepare(sql)); return cache.get(sql); };
   const get = (sql, ...a) => q(sql).get(...a);
@@ -217,6 +218,14 @@ function open({ dir, now = () => new Date() }) {
   };
   const subsOfClient = (cid) => all("SELECT s.* FROM subs s JOIN projects p ON p.id=s.project_id WHERE p.client_id=? ORDER BY s.id DESC", cid).map(subInfo);
 
+  const monthsAr = (n) => (n === 1 ? 'شهر واحد' : n === 2 ? 'شهرين' : n <= 10 ? `${n} شهور` : `${n} شهر`);
+  // آخر يوم في المدة: باقة من 1 يناير لشهرين بتخلص 28 فبراير
+  const monthlyEnd = (start, n) => { const d = toDate(start), last = new Date(d.getFullYear(), d.getMonth() + n + 1, 0); return d.getDate() > last.getDate() ? stamp(last).slice(0, 10) : addDays(stamp(new Date(d.getFullYear(), d.getMonth() + n, d.getDate())).slice(0, 10), -1); };
+  const monthlyInfo = (m) => {
+    const total = get('SELECT COALESCE(SUM(amount),0) v FROM charges WHERE monthly_id=? AND void=0', m.id).v, paid = get('SELECT COALESCE(SUM(amount),0) v FROM payments WHERE monthly_id=? AND void=0', m.id).v, p = get('SELECT p.name, p.client_id, c.name client FROM projects p JOIN clients c ON c.id=p.client_id WHERE p.id=?', m.project_id);
+    return { ...m, project: p.name, client: p.client, client_id: p.client_id, end_date: monthlyEnd(m.start_date, m.months), total, paid, due: total - paid, items: all('SELECT * FROM monthly_items WHERE monthly_id=? ORDER BY id', m.id) };
+  };
+
   // ---------- الحجز ----------
   const BSEL = `SELECT b.*, s.name service, s.category, s.unit, p.name project, p.client_id, c.name client, c.phone, x.name sub_name,
     (SELECT COALESCE(SUM(amount),0) FROM charges h WHERE h.booking_id=b.id AND h.void=0) amount, r.name profile
@@ -244,7 +253,7 @@ function open({ dir, now = () => new Date() }) {
     const to = time(i.to, 'وقت النهاية');
     const end_at = `${to <= i.from ? addDays(i.date, 1) : i.date} ${to}:00`; // لو النهاية قبل البداية يبقى بعد نص الليل
     const minutes = Math.round((toDate(end_at) - toDate(start_at)) / 60000);
-    if (minutes > 16 * 60) fail('مدة الحجز أكتر من 16 ساعة. راجع وقت البداية والنهاية');
+    if (minutes > 16 * 60 && !i.timer_id && !(old && old.minutes > 16 * 60)) fail('مدة الحجز أكتر من 16 ساعة. راجع وقت البداية والنهاية');
     const r = { project, service, start_at, end_at, minutes, lines: [], total: 0, sub: null, unit_price: 0, qty: 1, profile: null, pct: null };
     if (i.sub_id) {
       const row = need('subs', i.sub_id, 'الباقة'); const sub = subInfo(row);
@@ -309,7 +318,6 @@ function open({ dir, now = () => new Date() }) {
   const rangeOf = (f = {}) => [date(f.from || '2000-01-01', 'بداية الفترة'), addDays(date(f.to || '2999-12-30', 'نهاية الفترة'), 1)];
 
   // ---------- الوقت المفتوح: بيبدأ من لحظة الضغط، وينزل في الحساب بعد المراجعة بس ----------
-  const TIMER_MAX = 4 * 60;
   // لو ليه حجز دلوقتي أو خلال ساعة، الوقت ينزل على نفس الحجز ومايتحسبش مرتين
   const nearBooking = (pid, at) => { const z = toDate(at); z.setHours(z.getHours() + 1); return get("SELECT id, service_id FROM bookings WHERE project_id=? AND status='booked' AND start_at<=? AND end_at>? ORDER BY start_at", pid, stamp(z), at); };
   const TSEL = 'SELECT t.*, p.name project, p.client_id, c.name client, s.name service FROM timers t LEFT JOIN services s ON s.id=t.service_id JOIN projects p ON p.id=t.project_id JOIN clients c ON c.id=p.client_id';
@@ -320,11 +328,7 @@ function open({ dir, now = () => new Date() }) {
   const remAt = (d, t) => { const at = `${date(d, 'يوم التذكير')} ${time(t, 'ساعة التذكير')}:00`; if (at <= ts()) fail('الميعاد ده فات. اختار وقت لسه جاي.'); return at; };
   const tick = () => tx(() => [...remTick(), ...all(`${TSEL} WHERE t.status='open'`).flatMap((t) => {
     const m = elapsed(t.start_at, ts());
-    if (m >= TIMER_MAX) {
-      const d = toDate(t.start_at); d.setMinutes(d.getMinutes() + TIMER_MAX); upd('timers', t.id, { status: 'review', auto: 1, end_at: stamp(d) });
-      log('booking', `الوقت المفتوح اتقفل لوحده بعد ${hrs(TIMER_MAX)}، ومستني مراجعة المدة`, { project_id: t.project_id }); return [{ id: t.id, client: t.client, auto: true, hours: TIMER_MAX / 60 }];
-    }
-    const hours = Math.floor(m / 60); if (hours <= t.reminded) return []; upd('timers', t.id, { reminded: hours }); return [{ id: t.id, client: t.client, auto: false, hours }];
+    const hours = Math.floor(m / 60); if (hours <= t.reminded) return []; upd('timers', t.id, { reminded: hours }); return [{ id: t.id, client: t.client, hours }];
   })]);
 
   const api = {
@@ -403,7 +407,7 @@ function open({ dir, now = () => new Date() }) {
       const s = str(text, 'البحث').toLowerCase();
       return all(`SELECT c.*, (SELECT COUNT(*) FROM projects p WHERE p.client_id=c.id) projects,
         (SELECT COUNT(*) FROM projects p WHERE p.client_id=c.id AND p.status='active') active_projects,
-        (SELECT COUNT(*) FROM subs s JOIN projects p ON p.id=s.project_id WHERE p.client_id=c.id AND s.status='active') subs,
+        (SELECT COUNT(*) FROM subs s JOIN projects p ON p.id=s.project_id WHERE p.client_id=c.id AND s.status='active') + (SELECT COUNT(*) FROM monthly m JOIN projects p ON p.id=m.project_id WHERE p.client_id=c.id AND m.status='active') subs,
         (SELECT COALESCE(SUM(h.amount),0) FROM charges h JOIN projects p ON p.id=h.project_id WHERE p.client_id=c.id AND h.void=0) - (SELECT COALESCE(SUM(y.amount),0) FROM payments y JOIN projects p ON p.id=y.project_id WHERE p.client_id=c.id AND y.void=0) due,
         (SELECT MAX(start_at) FROM bookings b JOIN projects p ON p.id=b.project_id WHERE p.client_id=c.id AND b.status<>'cancelled') last_booking,
         (SELECT group_concat(p.name,' ') FROM projects p WHERE p.client_id=c.id) pnames
@@ -415,8 +419,8 @@ function open({ dir, now = () => new Date() }) {
       const c = need('clients', id, 'العميل');
       const projects = all("SELECT * FROM projects WHERE client_id=? ORDER BY status='active' DESC, id DESC", c.id).map((p) => ({ ...p, ...balance(p.id), bookings: get("SELECT COUNT(*) n FROM bookings WHERE project_id=? AND status<>'cancelled'", p.id).n, tasks: get("SELECT COUNT(*) n FROM tasks WHERE project_id=? AND status<>'delivered'", p.id).n }));
       const sum = (k) => projects.reduce((a, p) => a + p[k], 0);
-      const subs = subsOfClient(c.id);
-      return { ...c, kind: subs.some((s) => s.status === 'active') ? 'package' : 'single', projects, total: sum('total'), paid: sum('paid'), due: sum('due'), subs, bookings: all(`${BSEL} WHERE p.client_id=? ORDER BY b.start_at DESC`, c.id), log: all('SELECT * FROM log WHERE client_id=? ORDER BY id DESC LIMIT 300', c.id) };
+      const subs = subsOfClient(c.id), monthly = all('SELECT m.* FROM monthly m JOIN projects p ON p.id=m.project_id WHERE p.client_id=? ORDER BY m.id DESC', c.id).map(monthlyInfo);
+      return { ...c, kind: [...subs, ...monthly].some((s) => s.status === 'active') ? 'package' : 'single', projects, total: sum('total'), paid: sum('paid'), due: sum('due'), subs, monthly, bookings: all(`${BSEL} WHERE p.client_id=? ORDER BY b.start_at DESC`, c.id), log: all('SELECT * FROM log WHERE client_id=? ORDER BY id DESC LIMIT 300', c.id) };
     },
     'client.save': (i) => tx(() => {
       const v = { name: str(i.name, 'اسم العميل', { req: true, max: 120 }), phone: str(i.phone, 'التليفون', { max: 40 }), role: str(i.role, 'الصفة', { max: 60 }), source: str(i.source, 'المصدر', { max: 120 }), notes: str(i.notes, 'الملاحظات') };
@@ -449,7 +453,7 @@ function open({ dir, now = () => new Date() }) {
     },
     'project.get': ({ id }) => {
       const p = need('projects', id, 'المشروع');
-      return { ...p, ...balance(p.id), client: need('clients', p.client_id, 'العميل'), siblings: all('SELECT id,name,status FROM projects WHERE client_id=? ORDER BY id', p.client_id), client_subs: subsOfClient(p.client_id), subs: all('SELECT * FROM subs WHERE project_id=? ORDER BY id DESC', p.id).map(subInfo), charges: all('SELECT h.*, b.start_at FROM charges h LEFT JOIN bookings b ON b.id=h.booking_id WHERE h.project_id=? AND h.void=0 ORDER BY h.id', p.id), payments: all('SELECT y.*, s.name sub_name FROM payments y LEFT JOIN subs s ON s.id=y.sub_id WHERE y.project_id=? ORDER BY y.id DESC', p.id), bookings: all(`${BSEL} WHERE b.project_id=? ORDER BY b.start_at DESC`, p.id), tasks: all("SELECT * FROM tasks WHERE project_id=? ORDER BY status='delivered', due_date IS NULL, due_date, id", p.id), log: all('SELECT * FROM log WHERE project_id=? ORDER BY id DESC LIMIT 300', p.id) };
+      return { ...p, ...balance(p.id), client: need('clients', p.client_id, 'العميل'), siblings: all('SELECT id,name,status FROM projects WHERE client_id=? ORDER BY id', p.client_id), client_subs: subsOfClient(p.client_id), subs: all('SELECT * FROM subs WHERE project_id=? ORDER BY id DESC', p.id).map(subInfo), monthly: all('SELECT * FROM monthly WHERE project_id=? ORDER BY id DESC', p.id).map(monthlyInfo), charges: all('SELECT h.*, b.start_at FROM charges h LEFT JOIN bookings b ON b.id=h.booking_id WHERE h.project_id=? AND h.void=0 ORDER BY h.id', p.id), payments: all('SELECT y.*, COALESCE(s.name, m.name) sub_name FROM payments y LEFT JOIN subs s ON s.id=y.sub_id LEFT JOIN monthly m ON m.id=y.monthly_id WHERE y.project_id=? ORDER BY y.id DESC', p.id), bookings: all(`${BSEL} WHERE b.project_id=? ORDER BY b.start_at DESC`, p.id), tasks: all("SELECT * FROM tasks WHERE project_id=? ORDER BY status='delivered', due_date IS NULL, due_date, id", p.id), log: all('SELECT * FROM log WHERE project_id=? ORDER BY id DESC LIMIT 300', p.id) };
     },
 
     // ---------- الباقات ----------
@@ -487,6 +491,33 @@ function open({ dir, now = () => new Date() }) {
         run('UPDATE charges SET void=1 WHERE sub_id=?', s.id);
       } else if (get("SELECT 1 x FROM bookings WHERE sub_id=? AND status='booked' LIMIT 1", s.id)) fail('فيه حجوزات لسه مفتوحة على الباقة دي');
       upd('subs', s.id, { status: cancel ? 'cancelled' : 'ended' }); log('package', `${cancel ? 'إلغاء' : 'قفل'} ${s.name}${!cancel && f.left ? ` وفاضل فيها ${hrs(f.left)}` : ''}`, { project_id: s.project_id });
+    }),
+
+    // ---------- الباقات الشهرية ----------
+    'monthly.save': (i) => tx(() => {
+      const old = i.id ? need('monthly', i.id, 'الباقة') : null; if (old && old.status !== 'active') fail('الباقة دي مقفولة');
+      const v = { name: str(i.name, 'اسم الباقة', { req: true, max: 120 }), months: int(i.months, 'عدد الشهور', { min: 1, max: 60 }), price: int(i.price, 'سعر الشهر', { min: 1 }), start_date: date(i.start_date, 'بداية الباقة') }, total = v.months * v.price;
+      const have = old ? all('SELECT * FROM monthly_items WHERE monthly_id=?', old.id) : [];
+      const items = (i.items || []).map((x) => ({ id: x.id || null, title: str(x.title, 'اسم البند', { req: true, max: 120 }), qty: int(x.qty, 'عدد البند', { min: 1, max: 9999 }) })); if (!items.length) fail('ضيف بند واحد على الأقل في محتويات الباقة');
+      for (const x of items) if (x.id) { const h = have.find((y) => y.id === x.id) || fail('البند مش موجود', 'NOT_FOUND'); if (x.qty < h.done) fail(`"${x.title}" خلص منه ${h.done}، فالعدد مايقلش عن كده`); }
+      if (old) { const f = monthlyInfo(old); if (total < f.paid) fail(`العميل دافع ${egp(f.paid)}، والإجمالي الجديد ${egp(total)}. رجّع الفرق الأول.`); }
+      const id = old ? old.id : ins('monthly', { ...v, project_id: need('projects', i.project_id, 'المشروع').id, created_at: ts() }), project_id = old ? old.project_id : i.project_id;
+      const line = { title: v.name, qty: v.months, unit_price: v.price, amount: total };
+      if (old) { upd('monthly', id, v); run('UPDATE charges SET title=?, qty=?, unit_price=?, amount=? WHERE monthly_id=?', ...Object.values(line), id); } else ins('charges', { project_id, monthly_id: id, kind: 'monthly', ...line, created_at: ts() });
+      for (const h of have) if (!items.some((x) => x.id === h.id)) run('DELETE FROM monthly_items WHERE id=?', h.id);
+      for (const { id: k, ...x } of items) if (k) upd('monthly_items', k, x); else ins('monthly_items', { monthly_id: id, ...x });
+      log('package', `${old ? 'تعديل' : 'باقة شهرية جديدة:'} ${v.name}، ${monthsAr(v.months)} × ${egp(v.price)} = ${egp(total)}. المحتويات: ${items.map((x) => `${x.qty} ${x.title}`).join('، ')}`, { project_id }); return { id };
+    }),
+    // by للزيادة والنقص بواحد، و done للرقم المكتوب
+    'monthly.done': ({ item_id, by, done }) => tx(() => {
+      const x = need('monthly_items', item_id, 'البند'), m = need('monthly', x.monthly_id, 'الباقة'); if (m.status !== 'active') fail('الباقة دي مقفولة');
+      const n = int(by ? x.done + by : done, 'العدد اللي خلص'); if (n > x.qty) fail(`"${x.title}" عدده ${x.qty} بس في الباقة. لو زاد، عدّل الباقة الأول.`); if (n === x.done) return;
+      upd('monthly_items', x.id, { done: n }); log('package', `${m.name}: "${x.title}" خلص منه ${n} من ${x.qty}`, { project_id: m.project_id });
+    }),
+    'monthly.close': ({ id, cancel }) => tx(() => {
+      const m = need('monthly', id, 'الباقة'), f = monthlyInfo(m); if (m.status !== 'active') fail('الباقة مقفولة بالفعل');
+      if (cancel) { if (f.paid) fail(`العميل دافع ${egp(f.paid)} في الباقة. الغي الدفعة أو رجّعها الأول.`); run('UPDATE charges SET void=1 WHERE monthly_id=?', m.id); }
+      upd('monthly', m.id, { status: cancel ? 'cancelled' : 'ended' }); log('package', `${cancel ? 'إلغاء' : 'قفل'} ${m.name}`, { project_id: m.project_id });
     }),
 
     // ---------- الحجوزات ----------
@@ -552,7 +583,7 @@ function open({ dir, now = () => new Date() }) {
       ins('charges', { project_id: p.id, kind: 'discount', title: `خصم${why ? `: ${why}` : ''}`, unit_price: -a, amount: -a, created_at: ts() }); log('charge', `خصم ${egp(a)}${why ? ` (${why})` : ''}`, { project_id: p.id });
     }),
     'charge.void': ({ id }) => tx(() => {
-      const c = need('charges', id, 'البند'); if (c.booking_id || c.sub_id) fail('البند ده تبع حجز أو باقة. عدّله من مكانه.'); if (c.void) fail('البند ملغي بالفعل');
+      const c = need('charges', id, 'البند'); if (c.booking_id || c.sub_id || c.monthly_id) fail('البند ده تبع حجز أو باقة. عدّله من مكانه.'); if (c.void) fail('البند ملغي بالفعل');
       upd('charges', c.id, { void: 1 }); run('UPDATE payments SET void=1 WHERE old=?', c.id); run("DELETE FROM tasks WHERE charge_id=? AND status='todo'", c.id); log('charge', `إلغاء بند "${c.title}" بـ ${egp(c.amount)}`, { project_id: c.project_id });
     }),
 
@@ -569,11 +600,15 @@ function open({ dir, now = () => new Date() }) {
           const group_id = crypto.randomUUID(), at = ts(); let client = null;
           for (const s of splits) {
             const p = need('projects', s.project_id, 'المشروع'); if (client && client !== p.client_id) fail('المشاريع دي مش لنفس العميل'); client = p.client_id;
-            let left = s.amount; const put = (sub_id, amount) => ins('payments', { group_id, project_id: p.id, sub_id, amount, method, receipt, note: str(i.note, 'ملاحظة'), created_at: at });
+            let left = s.amount; const put = (sub_id, amount, monthly_id = null) => ins('payments', { group_id, project_id: p.id, sub_id, monthly_id, amount, method, receipt, note: str(i.note, 'ملاحظة'), created_at: at });
+            const one = /^m\d+$/.test(i.target || '') ? +i.target.slice(1) : 0; // دفعة على باقة شهرية معينة
+            const toMonthly = () => { for (const row of all("SELECT * FROM monthly WHERE project_id=? AND status<>'cancelled' ORDER BY id", p.id)) { if (one && row.id !== one) continue; const a = Math.min(left, Math.max(0, monthlyInfo(row).due)); if (a) { put(null, a, row.id); left -= a; } } };
+            if (one) toMonthly();
             // الفلوس بتروح للباقة الأول عشان الحجز يفتح، والباقي على حساب المشروع
-            if (i.target !== 'general') for (const row of all("SELECT * FROM subs WHERE project_id=? AND status<>'cancelled' ORDER BY id", p.id)) {
+            if (i.target !== 'general' && !one) for (const row of all("SELECT * FROM subs WHERE project_id=? AND status<>'cancelled' ORDER BY id", p.id)) {
               if (!left) break; const f = subInfo(row); const a = Math.min(left, Math.max(0, f.due)); if (a) { put(row.id, a); left -= a; }
             }
+            if (i.target !== 'general' && !one) toMonthly();
             if (left) put(null, left);
             const bal = balance(p.id);
             log('payment', `دفع ${egp(s.amount)} ${METHOD_AR[method]}. ${bal.due > 0 ? `الباقي ${egp(bal.due)}` : bal.due < 0 ? `ليه رصيد ${egp(-bal.due)}` : 'الحساب خالص'}`, { project_id: p.id });
@@ -585,10 +620,11 @@ function open({ dir, now = () => new Date() }) {
     'payment.refund': (i) => tx(() => {
       const p = need('projects', i.project_id, 'المشروع'), a = int(i.amount, 'المبلغ', { min: 1 }), method = oneOf(i.method, METHODS, 'طريقة الدفع'), b = balance(p.id);
       if (a > b.paid) fail(`العميل دافع ${egp(b.paid)} بس في المشروع ده`);
-      const group_id = crypto.randomUUID(); let left = a; const put = (sub_id, x) => ins('payments', { group_id, project_id: p.id, sub_id, amount: -x, method, note: str(i.note, 'السبب'), created_at: ts() });
-      const free = get('SELECT COALESCE(SUM(amount),0) v FROM payments WHERE project_id=? AND sub_id IS NULL AND void=0', p.id).v;
+      const group_id = crypto.randomUUID(); let left = a; const put = (sub_id, x, monthly_id = null) => ins('payments', { group_id, project_id: p.id, sub_id, monthly_id, amount: -x, method, note: str(i.note, 'السبب'), created_at: ts() });
+      const free = get('SELECT COALESCE(SUM(amount),0) v FROM payments WHERE project_id=? AND sub_id IS NULL AND monthly_id IS NULL AND void=0', p.id).v;
       const x = Math.min(left, Math.max(0, free)); if (x) { put(null, x); left -= x; }
       for (const row of all('SELECT * FROM subs WHERE project_id=? ORDER BY id DESC', p.id)) { if (!left) break; const y = Math.min(left, Math.max(0, subInfo(row).paid)); if (y) { put(row.id, y); left -= y; } }
+      for (const row of all('SELECT * FROM monthly WHERE project_id=? ORDER BY id DESC', p.id)) { if (!left) break; const y = Math.min(left, Math.max(0, monthlyInfo(row).paid)); if (y) { put(null, y, row.id); left -= y; } }
       log('payment', `رجّعت للعميل ${egp(a)} ${METHOD_AR[method]}${i.note ? ` (${str(i.note, 'السبب')})` : ''}`, { project_id: p.id });
     }),
     'payment.void': ({ group_id }) => tx(() => {
@@ -621,8 +657,8 @@ function open({ dir, now = () => new Date() }) {
         d.total += b.total; d.paid += b.paid; d.due += b.due; if (p.last_paid > (d.last_paid || '')) d.last_paid = p.last_paid; d.projects.push({ id: p.id, name: p.name, status: p.status, ...b });
       }
       const accounts = Object.values(debts).sort((x, y) => y.due - x.due);
-      const byService = all("SELECT CASE WHEN h.kind='package' OR h.sub_id IS NOT NULL THEN 'باقات' WHEN h.kind='addon' THEN 'إضافات تصوير' ELSE COALESCE(s.name, CASE WHEN h.kind='discount' THEN 'خصومات' ELSE 'خدمات إضافية' END) END name, SUM(h.amount) amount FROM charges h LEFT JOIN services s ON s.id=h.service_id WHERE h.void=0 AND h.kind<>'old' AND h.created_at>=? AND h.created_at<? GROUP BY 1 ORDER BY 2 DESC", a, z);
-      return { charged, collected: sum(ok), spent: sum(exp), net: sum(ok) - sum(exp), owed: accounts.reduce((t, x) => t + Math.max(0, x.due), 0), credit: accounts.reduce((t, x) => t + Math.max(0, -x.due), 0), byMethod, months: Object.values(months).sort((x, y) => (x.month < y.month ? -1 : 1)).slice(-12), cats: Object.entries(cats).map(([name, amount]) => ({ name, amount })).sort((x, y) => y.amount - x.amount), byService, payments, expenses, accounts, subs: all("SELECT s.*, c.name client, c.id client_id FROM subs s JOIN projects p ON p.id=s.project_id JOIN clients c ON c.id=p.client_id WHERE s.status='active' ORDER BY s.id DESC").map((s) => ({ ...subInfo(s), client: s.client, client_id: s.client_id })) };
+      const byService = all("SELECT CASE WHEN h.kind='package' OR h.sub_id IS NOT NULL OR h.monthly_id IS NOT NULL THEN 'باقات' WHEN h.kind='addon' THEN 'إضافات تصوير' ELSE COALESCE(s.name, CASE WHEN h.kind='discount' THEN 'خصومات' ELSE 'خدمات إضافية' END) END name, SUM(h.amount) amount FROM charges h LEFT JOIN services s ON s.id=h.service_id WHERE h.void=0 AND h.kind<>'old' AND h.created_at>=? AND h.created_at<? GROUP BY 1 ORDER BY 2 DESC", a, z);
+      return { charged, collected: sum(ok), spent: sum(exp), net: sum(ok) - sum(exp), owed: accounts.reduce((t, x) => t + Math.max(0, x.due), 0), credit: accounts.reduce((t, x) => t + Math.max(0, -x.due), 0), byMethod, months: Object.values(months).sort((x, y) => (x.month < y.month ? -1 : 1)).slice(-12), cats: Object.entries(cats).map(([name, amount]) => ({ name, amount })).sort((x, y) => y.amount - x.amount), byService, payments, expenses, accounts, monthly: all("SELECT * FROM monthly WHERE status='active' ORDER BY id DESC").map(monthlyInfo), subs: all("SELECT s.*, c.name client, c.id client_id FROM subs s JOIN projects p ON p.id=s.project_id JOIN clients c ON c.id=p.client_id WHERE s.status='active' ORDER BY s.id DESC").map((s) => ({ ...subInfo(s), client: s.client, client_id: s.client_id })) };
     },
 
     // ---------- التحليلات ----------

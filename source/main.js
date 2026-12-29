@@ -18,13 +18,13 @@ else {
   };
   const icon = path.join(__dirname, 'build', 'icon.png');
   const show = () => { if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); tray?.destroy(); tray = null; };
-  const hoursAr = (n) => (n === 1 ? 'ساعة' : n === 2 ? 'ساعتين' : `${n} ساعات`);
+  const hoursAr = (n) => (n === 1 ? 'ساعة' : n === 2 ? 'ساعتين' : n <= 10 ? `${n} ساعات` : `${n} ساعة`);
   const notes = new Set(); // من غيرها الإشعار ممكن يتمسح من الذاكرة قبل ما يتداس عليه
   const tick = () => {
     if (!store) return;
     try {
       for (const x of store.tick()) {
-        const n = new Notification(x.reminder ? { title: x.again ? `لسه مستني ردك: ${x.title}` : `تذكير: ${x.title}`, body: `${x.client ? `${x.client}. ` : ''}افتح البرنامج واختار تأكيد أو ترحيل أو إلغاء.`, icon, timeoutType: 'never' } : { title: x.auto ? `الوقت المفتوح لـ ${x.client} اتقفل` : `الوقت لسه مفتوح لـ ${x.client}`, body: x.auto ? 'عدّى 4 ساعات من غير قفل. افتح البرنامج وراجع المدة الفعلية.' : `عدّى ${hoursAr(x.hours)}. لو التصوير خلص، افتح البرنامج واقفل الوقت.`, icon, timeoutType: 'never' });
+        const n = new Notification(x.reminder ? { title: x.again ? `لسه مستني ردك: ${x.title}` : `تذكير: ${x.title}`, body: `${x.client ? `${x.client}. ` : ''}افتح البرنامج واختار تأكيد أو ترحيل أو إلغاء.`, icon, timeoutType: 'never' } : { title: `الوقت لسه مفتوح لـ ${x.client}`, body: `عدّى ${hoursAr(x.hours)}. لو التصوير خلص، افتح البرنامج واقفل الوقت.`, icon, timeoutType: 'never' });
         notes.add(n); n.on('click', () => { show(); notes.delete(n); }); n.on('close', () => notes.delete(n)); n.show(); if (win && !win.isFocused()) win.flashFrame(true);
       }
     } catch (e) { try { fs.appendFileSync(path.join(app.getPath('userData'), 'errors.log'), `${new Date().toISOString()} tick ${e.stack}\n`); } catch {} }
