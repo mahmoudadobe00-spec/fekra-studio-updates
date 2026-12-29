@@ -269,3 +269,12 @@ test('استراحة والوقت مفتوح: العداد بيقف، وبتتس
   const t2 = a.c('timer.start', { resume: k }).id; assert.match(logs()[0], /الفرق ساعة و20 دقيقة استراحة/); at(14, 30); a.c('timer.pause', { id: t2 }); at(14, 45); a.c('timer.continue', { id: t2 }); at(15, 15); a.c('timer.stop', { id: t2 });
   assert.deepEqual([T().cont.base, T().cont.pause, T().cont.added], [255, 135, 60]); a.c('booking.save', { ...v, id: k, timer_id: t2, to: '15:15' }); b = a.c('booking.get', { id: k }); assert.deepEqual([b.minutes, b.pause, b.amount], [180, 135, 90000]); a.close();
 });
+test('باقة مع تسجيل العميل، والوقت بيرشّح خدمة الباقة لكل مشاريعه', () => {
+  const a = mk(), P = a.c('catalog.get').plans, pl = P.find((x) => x.id === 1), r = cl(a, 'سارة', { plan_id: 1, plan_price: 150000 }), c = () => a.c('client.get', { id: r.id });
+  assert.deepEqual([c().kind, c().subs.length, c().subs[0].project_id, c().subs[0].left, c().due], ['package', 1, r.project_id, pl.minutes, 150000]);
+  assert.equal(cl(a, 'عادي').id && a.c('client.list', { kind: 'package' }).length, 1);
+  a.c('plan.save', { ...pl, price: null }); const n = a.c('client.list').length; a.no('client.save', { name: 'من غير سعر', plan_id: 1 }, 'NO_PRICE'); assert.equal(a.c('client.list').length, n); // يا الاتنين يا ولا حاجة
+  const p2 = a.c('project.save', { client_id: r.id, name: 'تاني' }).id, hint = () => a.c('timer.hint', { project_id: p2 }).service_id; assert.equal(hint(), pl.service_id);
+  a.c('payment.add', { project_id: r.project_id, amount: 150000, method: 'cash' }); a.c('booking.save', bk(r.project_id, { sub_id: c().subs[0].id, date: '2026-12-22', from: '08:00', to: '18:00' })); assert.equal(c().subs[0].left, 0); assert.equal(hint(), null); // خلصت
+  const o = P.find((x) => x.service_id !== pl.service_id); a.c('sub.create', { project_id: r.project_id, plan_id: o.id, price: 100 }); assert.equal(hint(), o.service_id); a.close();
+});

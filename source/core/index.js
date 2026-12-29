@@ -347,7 +347,7 @@ function open({ dir, now = () => new Date() }) {
     'timer.list': () => all(`${TSEL} WHERE t.status IN ('open','review') ORDER BY t.id`).map((t) => { const b = t.resume ? get("SELECT * FROM bookings WHERE id=? AND status IN ('booked','done')", t.booking_id) : null; return { ...t, minutes: worked(t), rest_min: restOf(t, t.start_at), cont: b ? { ...resumeInfo(t, b), start_at: b.start_at, end_at: b.end_at, minutes: b.minutes } : null }; }),
     'timer.last': ({ client_id }) => { const b = get(`${BSEL} WHERE p.client_id=? AND b.status IN ('booked','done') AND b.start_at<=? ORDER BY b.start_at DESC, b.id DESC`, client_id, ts()); return b && resumable(b) ? { id: b.id, start_at: b.start_at, end_at: b.end_at, minutes: b.minutes, service: b.service, project: b.project } : null; },
     // الخدمة المتوقعة: حجزه القريب، بعدها باقته الشغالة، بعدها آخر حاجة اتعملت في المشروع
-    'timer.hint': ({ project_id }) => { const p = need('projects', project_id, 'المشروع'), b = nearBooking(p.id, ts()); const x = b || get("SELECT service_id FROM subs WHERE project_id=? AND status='active' ORDER BY id", p.id) || get("SELECT service_id FROM bookings WHERE project_id=? AND status IN ('booked','done') ORDER BY start_at DESC", p.id); return { service_id: x ? x.service_id : null, booking: !!b }; },
+    'timer.hint': ({ project_id }) => { const p = need('projects', project_id, 'المشروع'), b = nearBooking(p.id, ts()); const x = b || subsOfClient(p.client_id).filter((s) => s.status === 'active' && s.left > 0).sort((a, z) => (z.project_id === p.id) - (a.project_id === p.id) || a.id - z.id)[0] || get("SELECT service_id FROM bookings WHERE project_id=? AND status IN ('booked','done') ORDER BY start_at DESC", p.id); return { service_id: x ? x.service_id : null, booking: !!b }; },
     'timer.start': ({ project_id, service_id, start_at, resume }) => tx(() => {
       const last = resume ? need('bookings', resume, 'الحجز') : null; if (last) { if (!resumable(last)) fail('ماينفعش تكمّل على الحجز ده. لازم يكون آخر حجز، وفي نفس اليوم.'); project_id = last.project_id; service_id = null; }
       const p = need('projects', project_id, 'المشروع'), n = ts(), at = start_at && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(start_at) && start_at <= n && elapsed(start_at, n) <= 60 ? start_at : n;
@@ -446,6 +446,7 @@ function open({ dir, now = () => new Date() }) {
       const id = ins('clients', { ...v, created_at: ts() });
       log('client', `عميل جديد: ${v.name}`, { client_id: id });
       const project_id = api['project.save']({ client_id: id, name: i.project || 'مشروع 1' }).id;
+      if (i.plan_id) api['sub.create']({ project_id, plan_id: i.plan_id, price: i.plan_price });
       return { id, project_id };
     }),
     'client.archive': ({ id, on }) => tx(() => {
