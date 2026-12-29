@@ -177,3 +177,7 @@ tr.sect th{background:var(--sunk);color:var(--brand-text);font-size:13.5px;font-
 /* الحجوزات بالأيام */
 .days tr.sect th{padding:13px 20px}.days tr.sect div{display:flex;justify-content:space-between;gap:14px;align-items:center}.days tr.sect b{font-size:15.5px;font-weight:700}.days tr.sect span{display:flex;gap:18px;font-size:14px}.days tr.sect i{font-style:normal;color:var(--ink)}.days tbody+tbody tr.sect th{border-top:12px solid var(--panel)}
 .days tr.mon th{background:var(--brand);color:var(--brand-ink)}.days tr.mon b{font-size:17px}.days tr.mon i{color:inherit}.days tbody:has(.mon)+tbody tr.sect th{border-top:0}
+
+/* التكملة على آخر حجز */
+.cont{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;background:var(--sunk);border-radius:18px;padding:14px 18px}
+.days tr.sect small{font-weight:500;color:var(--mute);font-size:13px}.days tr.rest td{padding:7px 20px;font-size:13px;color:var(--solo-text);background:var(--solo-bg)}.days tr.rest svg{width:16px;height:16px;vertical-align:-3px;margin-inline-end:7px}

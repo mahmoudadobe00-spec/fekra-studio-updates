@@ -173,6 +173,8 @@ function open({ dir, now = () => new Date() }) {
   if (db.prepare('PRAGMA user_version').get().user_version < 9) db.exec('BEGIN; ALTER TABLE timers ADD COLUMN service_id INTEGER REFERENCES services(id); PRAGMA user_version=9; COMMIT'); // الوقت المفتوح بيفتكر الخدمة
   if (db.prepare('PRAGMA user_version').get().user_version < 10) db.exec("BEGIN; CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', client_id INTEGER REFERENCES clients(id), at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', alerts INTEGER NOT NULL DEFAULT 0, alert_at TEXT, created_at TEXT NOT NULL); PRAGMA user_version=10; COMMIT"); // التذكيرات
   if (db.prepare('PRAGMA user_version').get().user_version < 11) db.exec("BEGIN; CREATE TABLE monthly(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL, months INTEGER NOT NULL, price INTEGER NOT NULL, start_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL); CREATE TABLE monthly_items(id INTEGER PRIMARY KEY, monthly_id INTEGER NOT NULL REFERENCES monthly(id), title TEXT NOT NULL, qty INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0); ALTER TABLE charges ADD COLUMN monthly_id INTEGER REFERENCES monthly(id); ALTER TABLE payments ADD COLUMN monthly_id INTEGER REFERENCES monthly(id); PRAGMA user_version=11; COMMIT"); // الباقات الشهرية: سعر ثابت لكل شهر، ومحتويات بيتسجل اللي خلص منها
+  if (db.prepare('PRAGMA user_version').get().user_version < 12) db.exec('BEGIN; ALTER TABLE bookings ADD COLUMN pause INTEGER NOT NULL DEFAULT 0; ALTER TABLE timers ADD COLUMN resume INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=12; COMMIT'); // التكملة على آخر حجز: الاستراحة بين المرتين مابتتحسبش
+  if (db.prepare('PRAGMA user_version').get().user_version < 13) db.exec('BEGIN; ALTER TABLE timers ADD COLUMN paused_at TEXT; ALTER TABLE timers ADD COLUMN rest INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=13; COMMIT'); // الاستراحة والوقت مفتوح، بالثواني
   const cache = new Map();
   const q = (sql) => { if (!cache.has(sql)) cache.set(sql, db.prepare(sql)); return cache.get(sql); };
   const get = (sql, ...a) => q(sql).get(...a);
@@ -252,9 +254,11 @@ function open({ dir, now = () => new Date() }) {
     const start_at = `${date(i.date, 'يوم الحجز')} ${time(i.from, 'وقت البداية')}:00`;
     const to = time(i.to, 'وقت النهاية');
     const end_at = `${to <= i.from ? addDays(i.date, 1) : i.date} ${to}:00`; // لو النهاية قبل البداية يبقى بعد نص الليل
-    const minutes = Math.round((toDate(end_at) - toDate(start_at)) / 60000);
+    const span = Math.round((toDate(end_at) - toDate(start_at)) / 60000), tm = i.timer_id ? need('timers', i.timer_id, 'الوقت') : null;
+    const pause = tm && tm.resume && old && tm.booking_id === old.id ? resumeInfo(tm, old).pause : (old ? old.pause : 0) + (tm ? restOf(tm, tm.start_at) : 0), minutes = span - pause;
+    if (minutes < 1) fail(`الحجز فيه استراحة ${hrs(pause)}، فلازم الوقت يكون أطول منها`);
     if (minutes > 16 * 60 && !i.timer_id && !(old && old.minutes > 16 * 60)) fail('مدة الحجز أكتر من 16 ساعة. راجع وقت البداية والنهاية');
-    const r = { project, service, start_at, end_at, minutes, lines: [], total: 0, sub: null, unit_price: 0, qty: 1, profile: null, pct: null };
+    const r = { project, service, start_at, end_at, minutes, pause, lines: [], total: 0, sub: null, unit_price: 0, qty: 1, profile: null, pct: null };
     if (i.sub_id) {
       const row = need('subs', i.sub_id, 'الباقة'); const sub = subInfo(row);
       if (get('SELECT client_id c FROM projects WHERE id=?', row.project_id).c !== project.client_id) fail('الباقة دي بتاعة عميل تاني');
@@ -322,27 +326,40 @@ function open({ dir, now = () => new Date() }) {
   const nearBooking = (pid, at) => { const z = toDate(at); z.setHours(z.getHours() + 1); return get("SELECT id, service_id FROM bookings WHERE project_id=? AND status='booked' AND start_at<=? AND end_at>? ORDER BY start_at", pid, stamp(z), at); };
   const TSEL = 'SELECT t.*, p.name project, p.client_id, c.name client, s.name service FROM timers t LEFT JOIN services s ON s.id=t.service_id JOIN projects p ON p.id=t.project_id JOIN clients c ON c.id=p.client_id';
   const elapsed = (a, z) => Math.max(0, Math.floor((toDate(z) - toDate(a)) / 60000));
+  // نهاية الوقت: لو في استراحة دلوقتي يبقى واقف عند بدايتها. والشغل الفعلي من غير الاستراحات
+  const endOf = (t) => t.end_at || t.paused_at || ts(), secs = (a, z) => Math.max(0, Math.floor((toDate(z) - toDate(a)) / 1000));
+  const worked = (t, from = t.start_at) => Math.max(0, Math.floor((secs(from, endOf(t)) - t.rest) / 60)), restOf = (t, from) => elapsed(from, endOf(t)) - worked(t, from);
+  const restText = (s) => (s < 60 ? 'أقل من دقيقة' : hrs(Math.floor(s / 60)));
+  // التكملة على حجز: نفس اليوم، ومفيش حجز تاني بعده، ومفيش تكملة عليه لسه ماتسجلتش
+  const resumable = (b) => ['booked', 'done'].includes(b.status) && b.start_at <= ts() && b.start_at.slice(0, 10) === today() && !conflicts(b.end_at, ts(), b.id).length && !get("SELECT 1 x FROM timers WHERE booking_id=? AND resume=1 AND status IN ('open','review')", b.id);
+  // base: من بداية الحجز لحد ما الوقت الجديد بدأ. added: الوقت الجديد بس، واللي جوه الحجز القديم مابيتحسبش مرتين
+  const resumeInfo = (t, b) => { const at = b.end_at > t.start_at ? b.end_at : t.start_at, gap = elapsed(b.end_at, at) + restOf(t, at); return { base: elapsed(b.start_at, b.end_at) + gap, pause: b.pause + gap, added: worked(t, at) }; };
   // التذكير بينبّه في ميعاده، ولو محدش رد بيعيد كل 10 دقايق لحد 6 مرات. بعدها بيفضل ظاهر في صفحة اليوم
   const REM_AGAIN = 10, REM_MAX = 6, RSEL = 'SELECT r.*, c.name client FROM reminders r LEFT JOIN clients c ON c.id=r.client_id', remWhen = (at) => `${dayName(at)} ${at.slice(0, 10)} ${t12(at)}`;
   const remTick = () => all(`${RSEL} WHERE r.status='open' AND r.at<=? AND r.alerts<? ORDER BY r.at`, ts(), REM_MAX).filter((r) => !r.alert_at || r.alert_at > ts() || elapsed(r.alert_at, ts()) >= REM_AGAIN).map((r) => { upd('reminders', r.id, { alerts: r.alerts + 1, alert_at: ts() }); return { reminder: true, id: r.id, title: r.title, client: r.client, at: r.at, again: r.alerts > 0 }; });
   const remAt = (d, t) => { const at = `${date(d, 'يوم التذكير')} ${time(t, 'ساعة التذكير')}:00`; if (at <= ts()) fail('الميعاد ده فات. اختار وقت لسه جاي.'); return at; };
   const tick = () => tx(() => [...remTick(), ...all(`${TSEL} WHERE t.status='open'`).flatMap((t) => {
-    const m = elapsed(t.start_at, ts());
+    if (t.paused_at) return []; const m = worked(t);
     const hours = Math.floor(m / 60); if (hours <= t.reminded) return []; upd('timers', t.id, { reminded: hours }); return [{ id: t.id, client: t.client, hours }];
   })]);
 
   const api = {
-    'timer.list': () => all(`${TSEL} WHERE t.status IN ('open','review') ORDER BY t.id`).map((t) => ({ ...t, minutes: elapsed(t.start_at, t.end_at || ts()) })),
+    'timer.list': () => all(`${TSEL} WHERE t.status IN ('open','review') ORDER BY t.id`).map((t) => { const b = t.resume ? get("SELECT * FROM bookings WHERE id=? AND status IN ('booked','done')", t.booking_id) : null; return { ...t, minutes: worked(t), rest_min: restOf(t, t.start_at), cont: b ? { ...resumeInfo(t, b), start_at: b.start_at, end_at: b.end_at, minutes: b.minutes } : null }; }),
+    'timer.last': ({ client_id }) => { const b = get(`${BSEL} WHERE p.client_id=? AND b.status IN ('booked','done') AND b.start_at<=? ORDER BY b.start_at DESC, b.id DESC`, client_id, ts()); return b && resumable(b) ? { id: b.id, start_at: b.start_at, end_at: b.end_at, minutes: b.minutes, service: b.service, project: b.project } : null; },
     // الخدمة المتوقعة: حجزه القريب، بعدها باقته الشغالة، بعدها آخر حاجة اتعملت في المشروع
     'timer.hint': ({ project_id }) => { const p = need('projects', project_id, 'المشروع'), b = nearBooking(p.id, ts()); const x = b || get("SELECT service_id FROM subs WHERE project_id=? AND status='active' ORDER BY id", p.id) || get("SELECT service_id FROM bookings WHERE project_id=? AND status IN ('booked','done') ORDER BY start_at DESC", p.id); return { service_id: x ? x.service_id : null, booking: !!b }; },
-    'timer.start': ({ project_id, service_id, start_at }) => tx(() => {
+    'timer.start': ({ project_id, service_id, start_at, resume }) => tx(() => {
+      const last = resume ? need('bookings', resume, 'الحجز') : null; if (last) { if (!resumable(last)) fail('ماينفعش تكمّل على الحجز ده. لازم يكون آخر حجز، وفي نفس اليوم.'); project_id = last.project_id; service_id = null; }
       const p = need('projects', project_id, 'المشروع'), n = ts(), at = start_at && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(start_at) && start_at <= n && elapsed(start_at, n) <= 60 ? start_at : n;
       const cur = get(`${TSEL} WHERE t.status='open'`); if (cur) fail(`في وقت مفتوح لـ ${cur.client}. اقفله الأول.`, 'OPEN');
       const s = service_id ? need('services', service_id, 'الخدمة') : null; if (s && (!s.active || s.deleted)) fail('الخدمة دي مش شغالة دلوقتي');
+      if (last) { const id = ins('timers', { project_id: p.id, booking_id: last.id, service_id: last.service_id, start_at: at, resume: 1 }); log('booking', `كمّل الساعة ${t12(at)} على حجز ${when(last)}${last.end_at < at ? `. الفرق ${restText(secs(last.end_at, at))} استراحة` : ''}`, { project_id: p.id }); return { id }; }
       const b = nearBooking(p.id, at);
       const id = ins('timers', { project_id: p.id, booking_id: b ? b.id : null, service_id: s ? s.id : null, start_at: at }); log('booking', `فتح وقت${s ? ` ${s.name}` : ''} الساعة ${t12(at)}${b ? ' على الحجز بتاعه' : ''}`, { project_id: p.id }); return { id };
     }),
-    'timer.stop': ({ id }) => tx(() => { const t = need('timers', id, 'الوقت'); if (t.status !== 'open') return; const n = ts(); upd('timers', t.id, { status: 'review', end_at: n }); log('booking', `قفل الوقت الساعة ${t12(n)}، والمدة ${hrs(elapsed(t.start_at, n))}`, { project_id: t.project_id }); }),
+    'timer.pause': ({ id }) => tx(() => { const t = need('timers', id, 'الوقت'); if (t.status !== 'open' || t.paused_at) return; const n = ts(); upd('timers', t.id, { paused_at: n }); log('booking', `بدأ استراحة الساعة ${t12(n)}، بعد ${restText(secs(t.start_at, n) - t.rest)} شغل`, { project_id: t.project_id }); }),
+    'timer.continue': ({ id }) => tx(() => { const t = need('timers', id, 'الوقت'); if (t.status !== 'open' || !t.paused_at) return; const n = ts(), s = secs(t.paused_at, n); upd('timers', t.id, { paused_at: null, rest: t.rest + s }); log('booking', `استراحة ${restText(s)}، من ${t12(t.paused_at)} لـ ${t12(n)}`, { project_id: t.project_id }); }),
+    'timer.stop': ({ id }) => tx(() => { const t = need('timers', id, 'الوقت'); if (t.status !== 'open') return; const n = endOf(t), r = restOf(t, t.start_at); upd('timers', t.id, { status: 'review', end_at: n, paused_at: null }); log('booking', `قفل الوقت الساعة ${t12(n)}، والمدة ${hrs(worked(t))}${r ? ` غير استراحة ${hrs(r)}` : ''}`, { project_id: t.project_id }); }),
     'timer.drop': ({ id }) => tx(() => { const t = need('timers', id, 'الوقت'); if (!['open', 'review'].includes(t.status)) fail('الوقت ده اتسجل خلاص'); upd('timers', t.id, { status: 'dropped', end_at: t.end_at || ts() }); log('booking', `الوقت اللي بدأ ${t12(t.start_at)} اتشال من غير ما يتسجل`, { project_id: t.project_id }); }),
     // ---------- إعدادات ----------
     'settings.get': () => settings(),
@@ -532,13 +549,13 @@ function open({ dir, now = () => new Date() }) {
       const tm = i.timer_id ? need('timers', i.timer_id, 'الوقت') : null; if (tm && tm.status !== 'review') fail('الوقت ده اتسجل خلاص');
       const r = plan(i, old);
       if (!r.service.external && !i.force) { const c = conflicts(r.start_at, r.end_at, i.id || 0); if (c.length) fail(`الوقت ده محجوز لـ ${c.map((b) => `${b.client} (${t12(b.start_at)} - ${t12(b.end_at)})`).join('، ')}`, 'CONFLICT'); }
-      const v = { service_id: r.service.id, sub_id: r.sub ? r.sub.id : null, start_at: r.start_at, end_at: r.end_at, minutes: r.minutes, unit_price: r.unit_price, qty: r.qty, profile_id: r.profile ? r.profile.id : null, pct: r.pct, extra_hour: r.extra_hour ?? null, external: r.service.external, notes: str(i.notes, 'الملاحظات') };
+      const v = { service_id: r.service.id, sub_id: r.sub ? r.sub.id : null, start_at: r.start_at, end_at: r.end_at, minutes: r.minutes, pause: r.pause, unit_price: r.unit_price, qty: r.qty, profile_id: r.profile ? r.profile.id : null, pct: r.pct, extra_hour: r.extra_hour ?? null, external: r.service.external, notes: str(i.notes, 'الملاحظات') };
       let id = i.id;
       if (old) { upd('bookings', id, v); run('UPDATE charges SET void=1 WHERE booking_id=?', id); } else id = ins('bookings', { ...v, project_id: r.project.id, created_at: ts() });
       for (const l of r.lines) ins('charges', { project_id: r.project.id, booking_id: id, service_id: l.kind === 'addon' ? null : r.service.id, ...l, created_at: ts() });
       run('DELETE FROM booking_addons WHERE booking_id=?', id); for (const x of r.addons) ins('booking_addons', { booking_id: id, ...x });
       writeTasks(id, r);
-      log('booking', `${old ? 'تعديل حجز' : 'حجز'} ${r.service.name}، ${when(r)} (${hrs(r.minutes)}). ${r.sub ? `اتخصم من ${r.sub.name}، والمتبقي ${hrs(r.left_after)}${r.total ? `، وإضافات على الحساب ${egp(r.total)}` : ''}` : `اتضاف على الحساب ${egp(r.total)}`}`, { project_id: r.project.id });
+      log('booking', `${old ? 'تعديل حجز' : 'حجز'} ${r.service.name}، ${when(r)} (${hrs(r.minutes)}${r.pause ? `، غير استراحة ${hrs(r.pause)}` : ''}). ${r.sub ? `اتخصم من ${r.sub.name}، والمتبقي ${hrs(r.left_after)}${r.total ? `، وإضافات على الحساب ${egp(r.total)}` : ''}` : `اتضاف على الحساب ${egp(r.total)}`}`, { project_id: r.project.id });
       if (tm) { upd('timers', tm.id, { status: 'done', booking_id: id }); api['booking.status']({ id, status: 'done' }); }
       return { id };
     }),
@@ -554,7 +571,7 @@ function open({ dir, now = () => new Date() }) {
       log('booking', `حجز ${when(b)} بقى: ${B_STATUS[status]}${extra}`, { project_id: b.project_id });
     }),
     'booking.list': (f) => { const [a, z] = rangeOf(f); return all(`${BSEL} WHERE b.end_at>? AND b.start_at<? ORDER BY b.start_at`, a, z); },
-    'booking.get': ({ id }) => { const b = get(`${BSEL} WHERE b.id=?`, id) || fail('الحجز مش موجود', 'NOT_FOUND'); return { ...b, addons: addonsOf(id), lines: all('SELECT * FROM charges WHERE booking_id=? AND void=0 ORDER BY id', id) }; },
+    'booking.get': ({ id }) => { const b = get(`${BSEL} WHERE b.id=?`, id) || fail('الحجز مش موجود', 'NOT_FOUND'); return { ...b, resumable: resumable(b), addons: addonsOf(id), lines: all('SELECT * FROM charges WHERE booking_id=? AND void=0 ORDER BY id', id) }; },
 
     // ---------- خدمات وخصومات على الحساب ----------
     'charge.add': (i) => tx(() => {
