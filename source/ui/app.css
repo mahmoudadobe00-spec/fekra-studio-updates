@@ -173,3 +173,6 @@ tr.sect th{background:var(--sunk);color:var(--brand-text);font-size:13.5px;font-
 
 /* الباقات الشهرية */
 .mrow{display:grid;grid-template-columns:1fr 160px 48px;gap:10px;margin-bottom:10px;align-items:center}.mitem{border-top:1px solid var(--line);padding-top:10px}.mitem small{display:block;font-size:12px}.mitem .step{background:var(--panel);align-items:center;flex:none}.mitem .step input{width:46px;flex:none}.mitem .step span{font-size:12.5px;padding-inline-end:10px;white-space:nowrap}.mitem .step button:disabled{opacity:.35;cursor:default}
+
+/* الحجوزات بالأيام */
+.days tr.sect th{padding:13px 20px}.days tr.sect div{display:flex;justify-content:space-between;gap:14px;align-items:center}.days tr.sect b{font-size:15.5px;font-weight:700}.days tr.sect span{display:flex;gap:18px;font-size:14px}.days tr.sect i{font-style:normal;color:var(--ink)}.days tbody+tbody tr.sect th{border-top:12px solid var(--panel)}
