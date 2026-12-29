@@ -175,6 +175,7 @@ function open({ dir, now = () => new Date() }) {
   if (db.prepare('PRAGMA user_version').get().user_version < 11) db.exec("BEGIN; CREATE TABLE monthly(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL, months INTEGER NOT NULL, price INTEGER NOT NULL, start_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL); CREATE TABLE monthly_items(id INTEGER PRIMARY KEY, monthly_id INTEGER NOT NULL REFERENCES monthly(id), title TEXT NOT NULL, qty INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0); ALTER TABLE charges ADD COLUMN monthly_id INTEGER REFERENCES monthly(id); ALTER TABLE payments ADD COLUMN monthly_id INTEGER REFERENCES monthly(id); PRAGMA user_version=11; COMMIT"); // الباقات الشهرية: سعر ثابت لكل شهر، ومحتويات بيتسجل اللي خلص منها
   if (db.prepare('PRAGMA user_version').get().user_version < 12) db.exec('BEGIN; ALTER TABLE bookings ADD COLUMN pause INTEGER NOT NULL DEFAULT 0; ALTER TABLE timers ADD COLUMN resume INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=12; COMMIT'); // التكملة على آخر حجز: الاستراحة بين المرتين مابتتحسبش
   if (db.prepare('PRAGMA user_version').get().user_version < 13) db.exec('BEGIN; ALTER TABLE timers ADD COLUMN paused_at TEXT; ALTER TABLE timers ADD COLUMN rest INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=13; COMMIT'); // الاستراحة والوقت مفتوح، بالثواني
+  if (db.prepare('PRAGMA user_version').get().user_version < 14) db.exec("BEGIN; CREATE TABLE IF NOT EXISTS sub_hours(id INTEGER PRIMARY KEY, sub_id INTEGER NOT NULL REFERENCES subs(id), minutes INTEGER NOT NULL, date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', void INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL); PRAGMA user_version=14; COMMIT"); // ساعات اتضافت (+) أو اتخصمت (-) من الباقة بالإيد
   const cache = new Map();
   const q = (sql) => { if (!cache.has(sql)) cache.set(sql, db.prepare(sql)); return cache.get(sql); };
   const get = (sql, ...a) => q(sql).get(...a);
@@ -210,13 +211,15 @@ function open({ dir, now = () => new Date() }) {
     const p = get('SELECT COALESCE(SUM(amount),0) v FROM payments WHERE project_id=? AND void=0', project_id).v;
     return { total: c, paid: p, due: c - p };
   };
+  // حجوزات نفس العميل ونفس الخدمة اللي اتحسبت بالسعر العادي
+  const looseOf = (s) => all("SELECT b.*, p.name project, (SELECT COALESCE(SUM(amount),0) FROM charges h WHERE h.booking_id=b.id AND h.void=0 AND h.kind='booking') amount FROM bookings b JOIN projects p ON p.id=b.project_id WHERE p.client_id=(SELECT client_id FROM projects WHERE id=?) AND b.service_id=? AND b.sub_id IS NULL AND b.status IN ('booked','done') ORDER BY b.start_at", s.project_id, s.service_id);
   const subInfo = (s) => {
     const net = get('SELECT COALESCE(SUM(amount),0) v FROM charges WHERE sub_id=? AND void=0', s.id).v;
     const paid = get('SELECT COALESCE(SUM(amount),0) v FROM payments WHERE sub_id=? AND void=0', s.id).v;
-    const used = get("SELECT COALESCE(SUM(minutes),0) v FROM bookings WHERE sub_id=? AND status<>'cancelled'", s.id).v;
-    const total = s.minutes + s.gift_minutes;
+    const used = get("SELECT COALESCE(SUM(minutes),0) v FROM bookings WHERE sub_id=? AND status<>'cancelled'", s.id).v - get('SELECT COALESCE(SUM(minutes),0) v FROM sub_hours WHERE sub_id=? AND void=0 AND minutes<0', s.id).v;
+    const added = get('SELECT COALESCE(SUM(minutes),0) v FROM sub_hours WHERE sub_id=? AND void=0 AND minutes>0', s.id).v, total = s.minutes + s.gift_minutes + added;
     const minPaid = Math.ceil((net * settings().min_paid_pct) / 100);
-    return { ...s, project: get('SELECT name FROM projects WHERE id=?', s.project_id).name, service: get('SELECT name FROM services WHERE id=?', s.service_id).name, net, discount: s.price - net, paid, due: net - paid, total_minutes: total, used, left: total - used, min_paid: minPaid, to_unlock: Math.max(0, minPaid - paid), unlocked: paid >= minPaid, perks: all('SELECT * FROM perks WHERE sub_id=? ORDER BY id', s.id) };
+    return { ...s, project: get('SELECT name FROM projects WHERE id=?', s.project_id).name, service: get('SELECT name FROM services WHERE id=?', s.service_id).name, net, discount: s.price - net, paid, due: net - paid, total_minutes: total, used, left: total - used, min_paid: minPaid, to_unlock: Math.max(0, minPaid - paid), unlocked: paid >= minPaid, perks: all('SELECT * FROM perks WHERE sub_id=? ORDER BY id', s.id), added, hours: all('SELECT * FROM sub_hours WHERE sub_id=? AND void=0 ORDER BY date DESC, id DESC', s.id), loose: s.status === 'active' ? looseOf(s).length : 0 };
   };
   const subsOfClient = (cid) => all("SELECT s.* FROM subs s JOIN projects p ON p.id=s.project_id WHERE p.client_id=? ORDER BY s.id DESC", cid).map(subInfo);
 
@@ -264,7 +267,8 @@ function open({ dir, now = () => new Date() }) {
       if (get('SELECT client_id c FROM projects WHERE id=?', row.project_id).c !== project.client_id) fail('الباقة دي بتاعة عميل تاني');
       if (row.status !== 'active') fail('الباقة دي مقفولة');
       if (row.service_id !== service.id) fail(`الباقة دي لخدمة "${sub.service}" بس`);
-      if (!sub.unlocked) fail(`لازم يتدفع ${settings().min_paid_pct}% من الباقة قبل أي حجز. المدفوع ${egp(sub.paid)} من ${egp(sub.net)}، وفاضل ${egp(sub.to_unlock)} عشان الحجز يفتح.`, 'UNPAID', { sub_id: sub.id });
+      if (!sub.unlocked && !i.move && !tm && start_at > ts()) fail( // الشرط على الحجز الجاي بس. الوقت اللي اتصوّر خلاص بيتخصم
+        `لازم يتدفع ${settings().min_paid_pct}% من الباقة قبل أي حجز. المدفوع ${egp(sub.paid)} من ${egp(sub.net)}، وفاضل ${egp(sub.to_unlock)} عشان الحجز يفتح.`, 'UNPAID', { sub_id: sub.id });
       const left = sub.left + (old && old.sub_id === row.id && old.status !== 'cancelled' ? old.minutes : 0);
       if (minutes > left) fail(left > 0 ? `المتبقي في الباقة ${hrs(left)} بس، والحجز ده ${hrs(minutes)}.` : 'الباقة خلصت، مفيش ساعات متبقية.', 'NO_HOURS', { left });
       return planAddons(i, { ...r, sub, left_after: left - minutes }, old);
@@ -496,6 +500,25 @@ function open({ dir, now = () => new Date() }) {
     }),
     'sub.gift': ({ id, minutes }) => tx(() => { const s = need('subs', id, 'الباقة'), m = int(minutes, 'الساعات الهدية', { min: 1, max: 60000 }); if (s.status !== 'active') fail('الباقة دي مقفولة'); upd('subs', s.id, { gift_minutes: s.gift_minutes + m }); log('package', `هدية ${hrs(m)} على ${s.name}`, { project_id: s.project_id }); }),
     'sub.perk': ({ id, title, qty = 1 }) => tx(() => { const s = need('subs', id, 'الباقة'), t = str(title, 'اسم الهدية', { req: true, max: 120 }), n = int(qty, 'العدد', { min: 1, max: 999 }); ins('perks', { sub_id: s.id, title: t, qty: n, created_at: ts() }); log('package', `امتياز على ${s.name}: ${n} × ${t}`, { project_id: s.project_id }); }),
+    // إضافة ساعات للباقة أو خصم ساعات اتصوّرت، بتاريخها. التصحيح بإلغاء البند
+    'sub.hours': ({ id, type, minutes, date: d, note }) => tx(() => {
+      const s = need('subs', id, 'الباقة'), f = subInfo(s), cut = oneOf(type, ['add', 'cut'], 'النوع') === 'cut', m = int(minutes, 'عدد الساعات', { min: 1, max: 60000 }), at = date(d || today(), 'التاريخ'), n = str(note, 'الملاحظة', { max: 160 });
+      if (s.status !== 'active') fail('الباقة دي مقفولة'); if (at > today()) fail('التاريخ لازم يكون النهاردة أو قبل كده');
+      if (cut && m > f.left) fail(`المتبقي في الباقة ${hrs(f.left)} بس، ومش هينفع يتخصم ${hrs(m)}.`, 'NO_HOURS', { left: f.left });
+      const x = ins('sub_hours', { sub_id: s.id, minutes: cut ? -m : m, date: at, note: n, created_at: ts() });
+      log('package', `${cut ? 'اتخصم' : 'اتضاف'} ${hrs(m)} ${cut ? 'من' : 'على'} ${s.name} بتاريخ ${dayName(at)} ${at}${n ? ` (${n})` : ''}، والمتبقي ${hrs(subInfo(s).left)}`, { project_id: s.project_id }); return { id: x };
+    }),
+    'sub.unhours': ({ id }) => tx(() => {
+      const x = need('sub_hours', id, 'البند'), s = need('subs', x.sub_id, 'الباقة'); if (x.void) return; if (s.status !== 'active') fail('الباقة دي مقفولة');
+      if (x.minutes > subInfo(s).left) fail('الساعات دي اتستخدم منها، فماينفعش تتلغي.');
+      upd('sub_hours', x.id, { void: 1 }); log('package', `اتلغى ${x.minutes < 0 ? 'خصم' : 'إضافة'} ${hrs(Math.abs(x.minutes))} بتاريخ ${x.date} على ${s.name}، والمتبقي ${hrs(subInfo(s).left)}`, { project_id: s.project_id });
+    }),
+    'sub.loose': ({ id }) => looseOf(need('subs', id, 'الباقة')),
+    // حجوزات اتحسبت بالسعر العادي وتتنقل على الباقة: مبلغها يتشال من الحساب وساعاتها تتخصم. يا كلهم يا ولا واحد
+    'sub.move': ({ id, bookings }) => tx(() => {
+      const s = need('subs', id, 'الباقة'), l = looseOf(s).filter((b) => (bookings || []).includes(b.id)); if (!l.length) fail('اختار حجز واحد على الأقل');
+      for (const b of l) api['booking.save']({ id: b.id, project_id: b.project_id, service_id: b.service_id, sub_id: s.id, date: b.start_at.slice(0, 10), from: b.start_at.slice(11, 16), to: b.end_at.slice(11, 16), addons: addonsOf(b.id), notes: b.notes, force: true, move: true });
+    }),
     'perk.use': ({ id }) => tx(() => {
       const k = need('perks', id, 'الهدية'), s = need('subs', k.sub_id, 'الباقة'); if (k.used >= k.qty) fail('الهدية دي اتستخدمت كلها');
       upd('perks', k.id, { used: k.used + 1 }); ins('tasks', { project_id: s.project_id, title: `${k.title} (هدية)`, created_at: ts() });
