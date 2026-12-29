@@ -1,0 +1,5 @@
+const c=require('crypto'),fs=require('fs'),A=require('assert');const sha=x=>c.createHash('sha256').update(x).digest(),S='s1',k=sha('key:'+S),f=__dirname+'/rk.json';fs.writeFileSync(f,JSON.stringify({secret:S}));
+const seal=o=>{const iv=c.randomBytes(12),x=c.createCipheriv('aes-256-gcm',k,iv);return Buffer.concat([iv,x.update(JSON.stringify(o)),x.final(),x.getAuthTag()]).toString('base64')};
+const got=[],logs=[],one=seal({id:'a',type:'pay.add',at:1,n:1});let acked;const q=[{id:'a',c:one},{id:'b',c:one},{id:'c',c:'zz'}];
+const R=require('../remote')({file:f,url:'',lock:{encryptString:x=>Buffer.from(x),decryptString:b=>b.toString()},store:()=>({remote:{apply:o=>got.push(o.id),changes:()=>1,snapshot:()=>({})}}),log:x=>logs.push(x),AppError:Error,fetch:async(u,o)=>{const b=JSON.parse(o.body);if(b.do==='done')acked=b.ids;return{ok:true,json:async()=>b.do==='take'?{ops:q,v:1}:{ok:1}}}});
+R.sync().then(()=>{A.deepEqual(got,['a']);A.equal(logs.length,2);A.deepEqual(acked,['a','b','c']);A.equal(R.state().error,null);fs.rmSync(f);console.log('REPLAY REJECTED OK')});

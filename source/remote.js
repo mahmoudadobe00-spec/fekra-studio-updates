@@ -17,7 +17,7 @@ module.exports = ({ file, url, store, fetch, log, AppError, lock }) => {
     const key = sha(`key:${cfg.secret}`); let more = true;
     while (more && cfg) {
       const { ops, v } = await post({ do: 'take' }), list = []; more = ops.length === 25;
-      for (const o of ops) try { list.push({ ...unseal(key, o.c), id: o.id }); } catch { log(`remote ${o.id} مايتفكش`); }
+      for (const o of ops) try { const x = unseal(key, o.c); if (x.id !== o.id) throw 0; list.push(x); } catch { log(`remote ${o.id} مرفوض`); } // الرقم اللي جوه التشفير هو المعتمد، عشان تسجيل قديم مايتعادش برقم جديد
       list.sort((a, b) => a.at - b.at || a.n - b.n);
       for (const o of list) try { store().remote.apply(o); got++; } catch (e) { log(`remote ${o.type} ${e.stack}`); }
       const mark = `${store().remote.changes()}|${cfg.secret}`, fresh = sent !== mark || !v; // الملخص بيتبعت لما حاجة تتغير بس
