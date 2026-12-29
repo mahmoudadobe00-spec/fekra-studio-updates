@@ -137,7 +137,8 @@ function reelPacks(db) {
   return made;
 }
 
-function open({ dir, now = () => new Date() }) {
+function open({ dir, now: real = () => new Date() }) {
+  let via = null; const now = () => (via ? new Date(via) : real()); // تسجيل جاي من التليفون بيتنفذ بساعته هو
   fs.mkdirSync(path.join(dir, 'receipts'), { recursive: true });
   const file = path.join(dir, 'fekra-studio.db');
   const db = new DatabaseSync(file);
@@ -176,6 +177,7 @@ function open({ dir, now = () => new Date() }) {
   if (db.prepare('PRAGMA user_version').get().user_version < 12) db.exec('BEGIN; ALTER TABLE bookings ADD COLUMN pause INTEGER NOT NULL DEFAULT 0; ALTER TABLE timers ADD COLUMN resume INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=12; COMMIT'); // التكملة على آخر حجز: الاستراحة بين المرتين مابتتحسبش
   if (db.prepare('PRAGMA user_version').get().user_version < 13) db.exec('BEGIN; ALTER TABLE timers ADD COLUMN paused_at TEXT; ALTER TABLE timers ADD COLUMN rest INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=13; COMMIT'); // الاستراحة والوقت مفتوح، بالثواني
   if (db.prepare('PRAGMA user_version').get().user_version < 14) db.exec("BEGIN; CREATE TABLE IF NOT EXISTS sub_hours(id INTEGER PRIMARY KEY, sub_id INTEGER NOT NULL REFERENCES subs(id), minutes INTEGER NOT NULL, date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', void INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL); PRAGMA user_version=14; COMMIT"); // ساعات اتضافت (+) أو اتخصمت (-) من الباقة بالإيد
+  if (db.prepare('PRAGMA user_version').get().user_version < 15) db.exec("BEGIN; CREATE TABLE IF NOT EXISTS remote_ops(id TEXT PRIMARY KEY, type TEXT NOT NULL, ok INTEGER NOT NULL, msg TEXT NOT NULL DEFAULT '', ref INTEGER, at TEXT NOT NULL, created_at TEXT NOT NULL); ALTER TABLE timers ADD COLUMN remote INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=15; COMMIT"); // تسجيلات التليفون: كل تسجيل بيتنفذ مرة واحدة بس
   const cache = new Map();
   const q = (sql) => { if (!cache.has(sql)) cache.set(sql, db.prepare(sql)); return cache.get(sql); };
   const get = (sql, ...a) => q(sql).get(...a);
@@ -195,7 +197,7 @@ function open({ dir, now = () => new Date() }) {
   const log = (type, text, { client_id = null, project_id = null } = {}) => {
     const at = ts();
     if (project_id && !client_id) client_id = get('SELECT client_id c FROM projects WHERE id=?', project_id).c;
-    ins('log', { at, day: dayName(at), type, client_id, project_id, text });
+    ins('log', { at, day: dayName(at), type, client_id, project_id, text: via ? `${text} (من التليفون)` : text });
   };
   if (priced) tx(() => log('settings', 'اتسجلت قائمة أسعار 2026'));
   if (packs) tx(() => log('settings', 'باقات الريلز اتظبطت على أسعار الريل البسيط والمتوسط والاحترافي'));
@@ -355,11 +357,11 @@ function open({ dir, now = () => new Date() }) {
     'timer.start': ({ project_id, service_id, start_at, resume }) => tx(() => {
       const last = resume ? need('bookings', resume, 'الحجز') : null; if (last) { if (!resumable(last)) fail('ماينفعش تكمّل على الحجز ده. لازم يكون آخر حجز، وفي نفس اليوم.'); project_id = last.project_id; service_id = null; }
       const p = need('projects', project_id, 'المشروع'), n = ts(), at = start_at && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(start_at) && start_at <= n && elapsed(start_at, n) <= 60 ? start_at : n;
-      const cur = get(`${TSEL} WHERE t.status='open'`); if (cur) fail(`في وقت مفتوح لـ ${cur.client}. اقفله الأول.`, 'OPEN');
+      const cur = get(`${TSEL} WHERE t.status='open' AND ${via ? 'p.client_id=?' : 't.remote=0 AND ?'}`, via ? p.client_id : 1); if (cur) fail(`في وقت مفتوح لـ ${cur.client}. اقفله الأول.`, 'OPEN');
       const s = service_id ? need('services', service_id, 'الخدمة') : null; if (s && (!s.active || s.deleted)) fail('الخدمة دي مش شغالة دلوقتي');
-      if (last) { const id = ins('timers', { project_id: p.id, booking_id: last.id, service_id: last.service_id, start_at: at, resume: 1 }); log('booking', `كمّل الساعة ${t12(at)} على حجز ${when(last)}${last.end_at < at ? `. الفرق ${restText(secs(last.end_at, at))} استراحة` : ''}`, { project_id: p.id }); return { id }; }
+      if (last) { const id = ins('timers', { project_id: p.id, booking_id: last.id, service_id: last.service_id, start_at: at, resume: 1, remote: via ? 1 : 0 }); log('booking', `كمّل الساعة ${t12(at)} على حجز ${when(last)}${last.end_at < at ? `. الفرق ${restText(secs(last.end_at, at))} استراحة` : ''}`, { project_id: p.id }); return { id }; }
       const b = nearBooking(p.id, at);
-      const id = ins('timers', { project_id: p.id, booking_id: b ? b.id : null, service_id: s ? s.id : null, start_at: at }); log('booking', `فتح وقت${s ? ` ${s.name}` : ''} الساعة ${t12(at)}${b ? ' على الحجز بتاعه' : ''}`, { project_id: p.id }); return { id };
+      const id = ins('timers', { project_id: p.id, booking_id: b ? b.id : null, service_id: s ? s.id : null, start_at: at, remote: via ? 1 : 0 }); log('booking', `فتح وقت${s ? ` ${s.name}` : ''} الساعة ${t12(at)}${b ? ' على الحجز بتاعه' : ''}`, { project_id: p.id }); return { id };
     }),
     'timer.pause': ({ id }) => tx(() => { const t = need('timers', id, 'الوقت'); if (t.status !== 'open' || t.paused_at) return; const n = ts(); upd('timers', t.id, { paused_at: n }); log('booking', `بدأ استراحة الساعة ${t12(n)}، بعد ${restText(secs(t.start_at, n) - t.rest)} شغل`, { project_id: t.project_id }); }),
     'timer.continue': ({ id }) => tx(() => { const t = need('timers', id, 'الوقت'); if (t.status !== 'open' || !t.paused_at) return; const n = ts(), s = secs(t.paused_at, n); upd('timers', t.id, { paused_at: null, rest: t.rest + s }); log('booking', `استراحة ${restText(s)}، من ${t12(t.paused_at)} لـ ${t12(n)}`, { project_id: t.project_id }); }),
@@ -572,8 +574,8 @@ function open({ dir, now = () => new Date() }) {
       if (old && old.project_id !== i.project_id) fail('ماينفعش تنقل الحجز لمشروع تاني. الغيه واحجز من المشروع التاني.');
       const tm = i.timer_id ? need('timers', i.timer_id, 'الوقت') : null; if (tm && tm.status !== 'review') fail('الوقت ده اتسجل خلاص');
       const r = plan(i, old);
-      if (!r.service.external && !i.force) { const c = conflicts(r.start_at, r.end_at, i.id || 0); if (c.length) fail(`الوقت ده محجوز لـ ${c.map((b) => `${b.client} (${t12(b.start_at)} - ${t12(b.end_at)})`).join('، ')}`, 'CONFLICT'); }
-      const v = { service_id: r.service.id, sub_id: r.sub ? r.sub.id : null, start_at: r.start_at, end_at: r.end_at, minutes: r.minutes, pause: r.pause, unit_price: r.unit_price, qty: r.qty, profile_id: r.profile ? r.profile.id : null, pct: r.pct, extra_hour: r.extra_hour ?? null, external: r.service.external, notes: str(i.notes, 'الملاحظات') };
+      if (!r.service.external && !i.outside && !i.force) { const c = conflicts(r.start_at, r.end_at, i.id || 0); if (c.length) fail(`الوقت ده محجوز لـ ${c.map((b) => `${b.client} (${t12(b.start_at)} - ${t12(b.end_at)})`).join('، ')}`, 'CONFLICT'); }
+      const v = { service_id: r.service.id, sub_id: r.sub ? r.sub.id : null, start_at: r.start_at, end_at: r.end_at, minutes: r.minutes, pause: r.pause, unit_price: r.unit_price, qty: r.qty, profile_id: r.profile ? r.profile.id : null, pct: r.pct, extra_hour: r.extra_hour ?? null, external: +!!(r.service.external || i.outside || (old && old.service_id === r.service.id && old.external)), notes: str(i.notes, 'الملاحظات') };
       let id = i.id;
       if (old) { upd('bookings', id, v); run('UPDATE charges SET void=1 WHERE booking_id=?', id); } else id = ins('bookings', { ...v, project_id: r.project.id, created_at: ts() });
       for (const l of r.lines) ins('charges', { project_id: r.project.id, booking_id: id, service_id: l.kind === 'addon' ? null : r.service.id, ...l, created_at: ts() });
@@ -772,6 +774,68 @@ function open({ dir, now = () => new Date() }) {
     load: (l) => tx(() => { run('DELETE FROM users'); for (const u of l) ins('users', { ...u }); }), // الرجوع لنسخة قديمة مايغيرش كلمة السر الحالية
   };
 
+  // ---------- التليفون: بيسجّل من بره، والبرنامج بينفذ بنفس قواعده وبساعة التسجيل ----------
+  const remote = {
+    // كل تسجيل ليه رقم ثابت، فلو وصل مرتين بيتنفذ مرة واحدة
+    apply(op) {
+      if (get('SELECT 1 x FROM remote_ops WHERE id=?', op.id)) return;
+      const done = (ok, msg, ref) => ins('remote_ops', { id: op.id, type: String(op.type).slice(0, 30), ok, msg, ref, at: stamp(new Date(op.at)), created_at: stamp(real()) });
+      if (!Number.isFinite(op.at)) op.at = +real(); via = Math.min(op.at, +real());
+      let after = null;
+      try {
+        try { tx(() => { const f = Object.hasOwn(ops, op.type) ? ops[op.type] : fail('التسجيل ده محتاج نسخة أحدث من البرنامج'); const r = f(op) || {}; done(1, r.msg || '', r.ref ?? null); after = r.after; }); } catch (e) {
+          const msg = e instanceof AppError ? e.message : 'حصل خطأ والتسجيل ماتنفذش'; tx(() => { done(0, msg, null); log('settings', `تسجيل ماتنفذش: ${op.label ? `${String(op.label).slice(0, 120)}. ` : ''}${msg}`); }); if (!(e instanceof AppError)) throw e;
+        }
+        // الوقت اتقفل خلاص. لو الحساب محتاج قرار بيفضل مستني المراجعة على الكمبيوتر
+        if (after) { let msg; try { msg = after(); } catch (e) { msg = `الوقت اتسجل، ومستني مراجعتك على الكمبيوتر: ${e instanceof AppError ? e.message : 'الحساب ماكملش'}`; } run('UPDATE remote_ops SET msg=? WHERE id=?', msg || '', op.id); }
+      } finally { via = null; }
+    },
+    snapshot() {
+      const mo = today().slice(0, 7), f = api['finance.get']({ from: `${mo}-01`, to: today() }), acc = new Map(f.accounts.map((a) => [a.client_id, a])), ms = (s) => (s ? +toDate(s) : null);
+      return {
+        studio: settings().studio_name, receipt: !!settings().require_receipt, min_pct: settings().min_paid_pct,
+        clients: all('SELECT id, name, phone FROM clients WHERE archived=0 ORDER BY id DESC').map((c) => ({ ...c, total: acc.get(c.id)?.total || 0, paid: acc.get(c.id)?.paid || 0, due: acc.get(c.id)?.due || 0,
+          projects: all("SELECT id, name FROM projects WHERE client_id=? AND status='active' ORDER BY id DESC", c.id).map((p) => ({ ...p, due: balance(p.id).due })),
+          subs: subsOfClient(c.id).filter((s) => s.status === 'active').map((s) => ({ id: s.id, name: s.name, service_id: s.service_id, left: s.left, total: s.total_minutes, due: s.due })), hint: all("SELECT b.service_id FROM bookings b JOIN projects p ON p.id=b.project_id WHERE p.client_id=? AND b.status IN ('booked','done') ORDER BY b.start_at DESC LIMIT 1", c.id)[0]?.service_id || null })),
+        services: all("SELECT id, name, unit, price, category FROM services WHERE active=1 AND deleted=0 AND category<>'raw' ORDER BY category<>'shoot', sort, id"), plans: all('SELECT id, name, minutes, price, service_id FROM plans WHERE active=1 AND deleted=0 ORDER BY id'),
+        timers: all(`${TSEL} WHERE t.status IN ('open','review') ORDER BY t.id`).map((t) => ({ id: t.id, client_id: t.client_id, client: t.client, service_id: t.service_id, service: t.service, start: ms(t.start_at), paused: ms(t.paused_at), rest: t.rest, status: t.status, op: get("SELECT id FROM remote_ops WHERE type='timer.start' AND ref=?", t.id)?.id || null })),
+        fin: { month: mo, collected: f.collected, spent: f.spent, net: f.net, owed: f.owed }, pays: f.payments.filter((p) => !p.void).slice(0, 12).map((p) => ({ client: p.client, amount: p.amount, method: p.method, at: ms(p.created_at) })),
+        done: all('SELECT id, ok, msg, ref FROM remote_ops ORDER BY rowid DESC LIMIT 200'),
+      };
+    },
+    changes: () => `${get('SELECT total_changes() n').n}|${today()}`,
+  };
+  const refOf = (x, type, label) => { if (typeof x === 'number') return x; const r = get('SELECT ref FROM remote_ops WHERE id=? AND type=? AND ok=1', String(x), type); return r && r.ref ? r.ref : fail(`${label} ماتسجلش على الكمبيوتر`); };
+  const remProject = (op) => {
+    const c = need('clients', refOf(op.client, 'client.add', 'العميل'), 'العميل');
+    if (op.project_id) { const p = need('projects', op.project_id, 'المشروع'); if (p.client_id === c.id) return p.id; }
+    const p = get("SELECT id FROM projects WHERE client_id=? ORDER BY status='active' DESC, id DESC", c.id); return p ? p.id : api['project.save']({ client_id: c.id, name: 'مشروع 1' }).id;
+  };
+  const remTimer = (op) => { const t = need('timers', refOf(op.timer, 'timer.start', 'الوقت'), 'الوقت'); if (t.status !== 'open') fail('الوقت ده اتقفل على الكمبيوتر خلاص'); return t; };
+  const ops = {
+    'client.add': (op) => {
+      const d = op.phone && get('SELECT * FROM clients WHERE phone=?', String(op.phone).trim()); if (d) return { ref: d.id, msg: `الرقم متسجل قبل كده للعميل "${d.name}"، فاستخدمنا نفس العميل${op.plan_id ? '. الباقة ماتضافتش، ضيفها من صفحته' : ''}` };
+      return { ref: api['client.save']({ name: op.name, phone: op.phone, plan_id: op.plan_id || undefined }).id };
+    },
+    'timer.start': (op) => { const s = op.service_id && get('SELECT id FROM services WHERE id=? AND active=1 AND deleted=0', op.service_id); return { ref: api['timer.start']({ project_id: remProject(op), service_id: s ? s.id : null }).id }; },
+    'timer.pause': (op) => api['timer.pause']({ id: remTimer(op).id }),
+    'timer.continue': (op) => api['timer.continue']({ id: remTimer(op).id }),
+    'timer.drop': (op) => api['timer.drop']({ id: remTimer(op).id }),
+    'timer.stop': (op) => { const t = remTimer(op); api['timer.stop']({ id: t.id }); return { ref: t.id, after: () => settle(t.id, op.minutes) }; },
+    'pay.add': (op) => { api['payment.add']({ project_id: remProject(op), amount: op.amount, method: op.method, note: op.note, receipt: op.receipt ? Buffer.from(String(op.receipt), 'base64') : null }); },
+  };
+  // حساب الوقت لوحده: من باقة العميل لو فيها ساعات تكفي، وإلا بسعر الخدمة العادي لو مالوش باقة عليها
+  const settle = (id, picked) => tx(() => {
+    const t = need('timers', id, 'الوقت'), k = t.booking_id ? get("SELECT * FROM bookings WHERE id=? AND status='booked'", t.booking_id) : null;
+    if (t.resume) fail('ده تكملة على حجز قديم'); const service_id = t.service_id || (k && k.service_id) || fail('الخدمة مش متحددة');
+    const rest = restOf(t, t.start_at), minutes = picked ? int(picked, 'المدة', { min: 1, max: 1439 }) : worked(t); if (minutes < 1) fail('المدة أقل من دقيقة'); if (minutes + rest >= 1440) fail('الوقت عدّى 24 ساعة');
+    const pid = t.project_id, cid = get('SELECT client_id c FROM projects WHERE id=?', pid).c, mine = subsOfClient(cid).filter((s) => s.status === 'active' && s.service_id === service_id).sort((a, z) => (z.project_id === pid) - (a.project_id === pid) || a.id - z.id);
+    const same = k && k.service_id === service_id, held = (s) => (same && k.sub_id === s.id ? k.minutes : 0), sub = mine.find((s) => s.left + held(s) >= minutes) || null; if (!sub && mine.length) fail(`باقي في الباقة ${hrs(Math.max(0, mine[0].left + held(mine[0])))} بس، والوقت ${hrs(minutes)}`);
+    const from = t.start_at.slice(11, 16), z = (+from.slice(0, 2) * 60 + +from.slice(3) + minutes + rest) % 1440;
+    const b = api['booking.save']({ ...(k ? { id: k.id, notes: k.notes, addons: addonsOf(k.id) } : {}), ...(same ? { qty: k.qty, profile_id: k.profile_id, unit_price: sub ? null : k.sub_id ? null : k.unit_price } : {}), project_id: pid, service_id, sub_id: sub ? sub.id : null, date: t.start_at.slice(0, 10), from, to: `${p2(Math.floor(z / 60))}:${p2(z % 60)}`, timer_id: t.id, outside: true, force: true });
+    const a = get('SELECT COALESCE(SUM(amount),0) v FROM charges WHERE booking_id=? AND void=0', b.id).v; return sub ? `اتخصم ${hrs(minutes)} من ${sub.name}` : `${hrs(minutes)}، اتضاف على الحساب ${egp(a)}`;
+  });
+
   // ---------- النسخ الاحتياطي ----------
   const backup = (target) => {
     fs.mkdirSync(path.join(target, 'receipts'), { recursive: true });
@@ -781,7 +845,7 @@ function open({ dir, now = () => new Date() }) {
     const old = fs.readdirSync(target).filter((f) => /^fekra-studio-\d{4}-\d\d-\d\d\.db$/.test(f)).sort().slice(0, -30); for (const f of old) fs.rmSync(path.join(target, f));
     return path.join(target, name);
   };
-  return { api, auth, tick, db, file, dir, backup, log: (t, x) => tx(() => log(t, x)), close: () => { cache.clear(); db.close(); }, call(method, args) { if (!Object.hasOwn(api, method)) fail('أمر غير معروف'); return api[method](args || {}); } };
+  return { api, auth, remote, tick, db, file, dir, backup, log: (t, x) => tx(() => log(t, x)), close: () => { cache.clear(); db.close(); }, call(method, args) { if (!Object.hasOwn(api, method)) fail('أمر غير معروف'); return api[method](args || {}); } };
 }
 
 // فحص ملف نسخة احتياطية قبل ما نرجع منه

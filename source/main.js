@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, session, Notification, Tray, safeStorage, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, session, Notification, Tray, safeStorage, clipboard, net } = require('electron');
 const fs = require('node:fs'), path = require('node:path');
 const core = require('./core'), VERSION = require('./package.json').version;
 
@@ -36,7 +36,11 @@ else {
     if (r === 0) { win.hide(); tray = new Tray(process.platform === 'win32' ? path.join(__dirname, 'build', 'icon.ico') : icon); tray.setToolTip(t ? `Fekra Studio: وقت مفتوح لـ ${t.client}` : `Fekra Studio: ${rem.title}`.slice(0, 120)); tray.on('click', show); tray.setContextMenu(Menu.buildFromTemplate([{ label: 'افتح البرنامج', click: show }, { label: 'اقفل البرنامج', click: () => { quitting = true; app.quit(); } }])); }
   };
   const up = require('./update')({ version: VERSION, AppError: core.AppError, log: (t) => { try { fs.appendFileSync(path.join(app.getPath('userData'), 'errors.log'), `${new Date().toISOString()} ${t}\n`); } catch {} } });
+  const REMOTE = (process.env.FEKRA_DATA && process.env.FEKRA_REMOTE_URL) || 'https://fekra-studio.fekra-center-edu.workers.dev';
+  let remote; // بيبدأ بعد ما ويندوز يجهّز التشفير
+  const startRemote = () => { remote = require('./remote')({ file: path.join(app.getPath('userData'), 'remote.json'), url: REMOTE, store: () => store, lock: safeStorage, fetch: (...a) => net.fetch(...a), AppError: core.AppError, log: (t) => { try { fs.appendFileSync(path.join(app.getPath('userData'), 'errors.log'), `${new Date().toISOString()} ${t}\n`); } catch {} } }); };
   const native = {
+    remoteState: () => remote.state(), remoteLink: () => remote.link(), remoteUnlink: async () => { await remote.unlink(); store.log('settings', 'ربط التليفون اتلغى'); }, remoteSync: async () => { await remote.sync(); return remote.state(); },
     updateCheck: async () => { await up.check(); return up.found(); },
     updateAuto: async () => { await up.auto(() => doBackup().ok !== false); return up.found(); },
     updateInstall: async () => { await up.install(); if (doBackup().ok === false) throw new core.AppError('التحديث نزل، بس النسخة الاحتياطية ماكملتش. راجع مكان النسخ من الإعدادات وجرب تاني.'); quitting = true; app.relaunch(); app.quit(); },
@@ -142,7 +146,7 @@ else {
     session.defaultSession.setPermissionRequestHandler((_w, p, cb) => cb(p === 'clipboard-sanitized-write'));
     try { store = core.open({ dir: dataDir() }); } catch (e) { dialog.showErrorBox('Fekra Studio', `ماقدرتش أفتح قاعدة البيانات.\n${store ? '' : dataDir()}\n${e.message}`); return app.exit(1); }
     if (process.env.FEKRA_DATA && process.platform === 'linux') safeStorage.setUsePlainTextEncryption(true); // للاختبارات بس
-    resume(); doBackup(); setInterval(doBackup, 4 * 3600e3);
+    resume(); doBackup(); setInterval(doBackup, 4 * 3600e3); startRemote(); remote.sync(); setInterval(remote.sync, process.env.FEKRA_DATA ? 2000 : 20000);
     const ico = process.platform === 'win32' && winIcon();
     win = new BrowserWindow({ width: 1360, height: 860, minWidth: 1040, minHeight: 640, show: false, backgroundColor: '#F2F6F6', title: 'Fekra Studio', icon: ico || path.join(__dirname, 'build', 'icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
     if (ico && app.isPackaged) try { win.setAppDetails({ appId: APP_ID, appIconPath: ico, appIconIndex: 0, relaunchCommand: `"${process.execPath}"`, relaunchDisplayName: 'Fekra Studio' }); } catch {} // أيقونة شريط المهام، حتى لو البرنامج متثبت فيه
